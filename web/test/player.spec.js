@@ -1051,16 +1051,44 @@ test("reverse tab navigation sends no gameplay input", async ({ page: p }) => {
       return record.call(this, core, pads);
     };
   });
+  async function reverseTabTo(target) {
+    await p.keyboard.press("Tab");
+    await expect(p.locator(target)).toBeFocused();
+    const count = await p.evaluate(() => window.inputs.length);
+    await p.waitForFunction((n) => window.inputs.length > n, count);
+  }
   for (const key of ["ShiftLeft", "ShiftRight"]) {
     await p.focus("#states");
     await p.keyboard.down(key);
-    await p.keyboard.press("Tab");
-    await expect(p.locator("#reset")).toBeFocused();
-    const count = await p.evaluate(() => window.inputs.length);
-    await p.waitForFunction((n) => window.inputs.length > n, count);
+    await reverseTabTo("#reset");
     await p.keyboard.up(key);
     expect(await p.evaluate(() => [...new Set(window.inputs)])).toEqual([0]);
+
+    await p.locator("canvas").evaluate((canvas) => {
+      canvas.focus();
+      canvas.addEventListener("blur", () => (window.inputs = []), {
+        once: true,
+      });
+    });
+    await p.keyboard.down(key);
+    await p.waitForFunction(() => window.inputs.at(-1) === 64);
+    await reverseTabTo("header a");
+    await reverseTabTo("#help");
+    await reverseTabTo("#settings");
+    expect(await p.evaluate(() => [...new Set(window.inputs)]), key).toEqual([
+      0,
+    ]);
+    await p.keyboard.up(key);
   }
+
+  await p.focus("canvas");
+  await p.keyboard.down("x");
+  await p.keyboard.down("ShiftLeft");
+  await p.waitForFunction(() => window.inputs.at(-1) === (16 | 64));
+  await reverseTabTo("header a");
+  expect(await p.evaluate(() => window.inputs.at(-1))).toBe(16);
+  await p.keyboard.up("ShiftLeft");
+  await p.keyboard.up("x");
 });
 
 test("four standard pads, keyboard mapping and shortcuts in dialogs", async ({
