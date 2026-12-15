@@ -35,6 +35,7 @@ const canPlay = () =>
   !!active &&
   operation !== "foreground" &&
   !picker.open &&
+  !$("guide").matches(":popover-open") &&
   !document.hidden &&
   away === null;
 const input = controls(canPlay);
@@ -55,14 +56,20 @@ const mode = (info) =>
 
 function say(text = "") {
   $("status").textContent = failure || text;
+  $("status").scrollTop = 0;
+  $("status").tabIndex = failure || text ? 0 : -1;
   $("status").title = failure || text;
   $("retry").hidden = !failure;
   $("notice").classList.toggle("warn", !!failure);
 }
 function problem(e) {
   const msg = e.message || String(e);
-  if (picker.open) $("error").textContent = failure || msg;
+  if (picker.open) {
+    $("error").textContent = failure || msg;
+    if ($("model") && active) $("model").value = game().model;
+  }
   say(msg);
+  $("notice").classList.add("warn");
 }
 function release() {
   input.clear();
@@ -182,40 +189,58 @@ function sync() {
   $("load").disabled = !target;
   $("play").textContent = playing ? "Pause" : "Play";
   $("open").disabled = !db.meta || !core;
-  $("open").textContent = active ? "Change game" : "Open game";
-  $("name").textContent = active?.name || "";
-  $("current").hidden = !active;
-  $("profile").textContent = p?.name || "Save 1";
-  $("target").textContent = target?.label || "New state";
+  $("openVerb").textContent = active ? "Change" : "Open";
+  for (const id of ["profiles", "states", "save", "load"])
+    $(id).hidden = !active;
+  $("name").textContent = $("name").title = active?.name || "None";
+  $("hardware").textContent = active
+    ? models[active.info[0]] +
+      (active.info[1] ? " · Color" : "") +
+      " · " +
+      active.hash.slice(0, 8)
+    : "";
+  $("profile").textContent = $("profiles").title = p?.name || "";
+  $("target").textContent = $("states").title = active
+    ? target?.label || "New state"
+    : "";
   $("prompt").hidden = !!active;
-  $("picture").hidden = !active;
-  $("fast").textContent = settings.speed + "×";
-  $("mute").textContent = settings.muted ? "Unmute" : "Mute";
-  $("mute").ariaLabel = $("mute").textContent;
+  $("speed").value = settings.speed;
+  $("fast").title = "Hold for " + settings.speed + "× (F or RB)";
+  $("mute").ariaPressed = String(settings.muted);
+  $("mute").title = settings.muted ? "Unmute" : "Mute";
   $("volume").value = settings.volume;
   $("scale").value = settings.scale;
   $("filter").value = settings.filter;
   sound.volume(settings.muted ? 0 : settings.volume / 100);
+  const bordered = active && settings.border && isSgb(active.info[0]);
+  const width = bordered ? 256 : 160;
+  const height = bordered ? 224 : 144;
+  const player = $("player");
+  player.style.setProperty("--ratio", width / height);
+  player.style.setProperty(
+    "--width",
+    settings.scale === "Fit" ? "100vw" : width * Number(settings.scale) + "px",
+  );
+  $("picture").style.setProperty(
+    "--grid",
+    100 / width + "% " + 100 / height + "%",
+  );
+  $("picture").classList.toggle("lcd", !!active && settings.filter === "LCD");
+  if (canvas.width !== width) {
+    canvas.width = width;
+    canvas.height = height;
+  }
   if (active) paint();
 }
 function paint() {
-  const flags = mode(active.info),
-    w = flags & 1 ? 256 : 160,
-    h = flags & 1 ? 224 : 144;
-  const picture = $("picture");
-  if (canvas.width !== w) {
-    canvas.width = w;
-    canvas.height = h;
-  }
-  picture.style.setProperty("--ratio", w / h);
-  picture.style.setProperty(
-    "--width",
-    settings.scale === "Fit" ? "100cqw" : w * Number(settings.scale) + "px",
-  );
-  picture.style.setProperty("--grid", 100 / w + "% " + 100 / h + "%");
-  picture.classList.toggle("lcd", settings.filter === "LCD");
+  const flags = mode(active.info);
+  const { width, height } = canvas;
   ctx.putImageData(
-    new ImageData(new Uint8ClampedArray(core.video(flags).buffer), w, h),
+    new ImageData(
+      new Uint8ClampedArray(core.video(flags).buffer),
+      width,
+      height,
+    ),
     0,
     0,
   );
@@ -312,24 +337,40 @@ async function start({
   playing = play;
   history.clear();
   dirty = false;
+  const returnFocus = picker.open && picker.dataset.view !== "library";
   picker.close();
   sync();
-  canvas.focus({ preventScroll: true });
+  if (!returnFocus) canvas.focus({ preventScroll: true });
   say(message);
 }
-function dialog(title) {
+function dialog(title, view = "saves") {
   release();
+  picker.dataset.view = view;
   $("heading").textContent = title;
-  $("error").textContent = "";
-  $("tools").append($("quick"));
+  $("error").textContent = failure;
+  picker.querySelector(".local")?.remove();
   $("items").replaceChildren();
+  $("items").scrollTop = 0;
   if (!picker.open) picker.showModal();
   $("close").focus();
 }
 $("close").onclick = () => picker.close();
-picker.onclose = () => {
-  if (!picker.open) $("tools").append($("quick"));
+picker.onclick = (e) => {
+  if (picker.dataset.view !== "library" || e.target !== picker) return;
+  const r = picker.getBoundingClientRect();
+  if (
+    e.clientX < r.left ||
+    e.clientX > r.right ||
+    e.clientY < r.top ||
+    e.clientY > r.bottom
+  )
+    picker.close();
 };
+$("guide").onbeforetoggle = release;
+function choice(button, selected) {
+  button.classList.toggle("chosen", selected);
+  button.ariaPressed = String(selected);
+}
 function add(tag, text, parent = $("items")) {
   const e = document.createElement(tag);
   e.textContent = text;
@@ -362,6 +403,7 @@ function file(label, accept, fn, max = 524288) {
   };
   const b = typeof label === "string" ? add("button", label) : label;
   b.onclick = () => input.click();
+  return b;
 }
 function download(data, ext) {
   const link = document.createElement("a");
@@ -371,22 +413,16 @@ function download(data, ext) {
   setTimeout(() => URL.revokeObjectURL(link.href), 15000);
 }
 function library() {
-  dialog(active ? "Change game" : "Open game");
-  file(
-    "Open local game…",
-    ".gb,.gbc,.sgb",
-    async (rom, name) => {
-      await start({ rom, name, remember: true });
-    },
-    8388608,
-  );
-  add("h3", "My games");
+  dialog(active ? "Change game" : "Open game", "library");
   const entries = Object.entries(db.meta.library);
-  if (!entries.length) add("p", "Games you open on this device appear here.");
+  if (active && !db.meta.library[active.hash])
+    add("p", "Playing " + active.name);
+  if (entries.length) add("h3", "My games");
+  else add("p", "Games you open on this device appear here.");
   for (const [hash, { name }] of entries) {
     const row = line();
-    button(
-      name + " · " + hash.slice(0, 8),
+    const entry = button(
+      name,
       async () => {
         const rom = await db.required("rom/" + hash);
         if ((await identify(rom)) !== hash)
@@ -395,10 +431,19 @@ function library() {
       },
       row,
     );
+    add("small", hash.slice(0, 8), entry);
     button(
       "Remove",
       async () => {
-        if (!confirm("Forget this game? Saves and states stay on this device."))
+        if (
+          !confirm(
+            "Forget " +
+              name +
+              " (" +
+              hash.slice(0, 8) +
+              ") and its automatic session? Saves and states stay on this device.",
+          )
+        )
           return;
         const m = structuredClone(db.meta);
         delete m.library[hash];
@@ -413,12 +458,17 @@ function library() {
       row,
     );
   }
+  const local = file(
+    "Open local game…",
+    ".gb,.gbc,.sgb",
+    (rom, name) => start({ rom, name, remember: true }),
+    8388608,
+  );
+  local.className = "local";
+  picker.append(local);
+  local.focus({ preventScroll: true });
 }
 $("open").onclick = library;
-$("help").onclick = () => {
-  dialog("Help");
-  $("items").append($("guide").content.cloneNode(true));
-};
 $("play").onclick = () =>
   run(async () => {
     const next = !playing;
@@ -431,21 +481,22 @@ $("retry").onclick = () =>
   run(async () => {
     if (!db.meta) await init();
     else await flush();
-    say("Storage ready");
+    say("Storage ready. Repeat any failed action.");
   });
 function profiles() {
   dialog("Save data");
   for (const p of game().profiles) {
     const row = line();
     const select = button(p.name, () => start({ select: p.id }), row);
+    choice(select, p.id === game().selected);
     if (p.id === game().selected) {
-      select.className = "chosen";
       select.disabled = true;
     } else {
       const remove = button(
         "Remove",
         async () => {
-          if (!confirm("Permanently remove " + p.name + "?")) return;
+          if (!confirm("Permanently delete save profile " + p.name + "?"))
+            return;
           const m = structuredClone(db.meta),
             g = game(m);
           g.profiles = g.profiles.filter((item) => item.id !== p.id);
@@ -460,7 +511,7 @@ function profiles() {
   }
   button("New save", () => start({ create: true }));
   button("Duplicate current", () => start({ create: core.save(now()) }));
-  button("Export current", () =>
+  button("Export current save data", () =>
     download(core.save(now()), active.info[2] ? ".gbrtc" : ".sav"),
   );
   file("Import as new save…", ".sav,.gbrtc", (data) => start({ create: data }));
@@ -510,14 +561,14 @@ async function storeState(imported) {
 function states() {
   dialog("Save states");
   const p = profile(game());
-  button("New state", () => setTarget(null)).classList.toggle(
-    "chosen",
+  choice(
+    button("New state", () => setTarget(null)),
     !p.target,
   );
   for (const s of p.states) {
     const row = line();
     const b = button(s.label, () => setTarget(s.id), row);
-    b.classList.toggle("chosen", s.id === p.target);
+    choice(b, s.id === p.target);
     const img = new Image();
     img.src = s.image;
     img.alt = "";
@@ -530,7 +581,12 @@ function states() {
     button(
       "Remove",
       async () => {
-        if (!confirm("Delete this state?")) return;
+        if (
+          !confirm(
+            "Delete the state saved " + s.label + " from " + p.name + "?",
+          )
+        )
+          return;
         const m = structuredClone(db.meta),
           q = profile(game(m));
         q.states = q.states.filter((item) => item.id !== s.id);
@@ -578,14 +634,12 @@ $("volume").oninput = (e) => {
 $("volume").onchange = () => run(flush, true);
 for (const id of ["scale", "filter"])
   $(id).onchange = (e) => change(id, e.target.value);
+for (const value of [0.25, 0.5, 0.75, 1.5, 2, 3, 4, 8])
+  $("speed").add(new Option(value + "×", value));
+$("speed").onchange = (e) => change("speed", +e.target.value);
 $("settings").onclick = () => {
-  dialog("Settings");
+  dialog("Settings", "settings");
   $("items").append($("preferences").content.cloneNode(true));
-  $("audio").append($("quick"));
-  for (const value of [0.25, 0.5, 0.75, 1.5, 2, 3, 4, 8])
-    $("speed").add(new Option(value + "×", value));
-  $("speed").value = settings.speed;
-  $("speed").onchange = (e) => change("speed", +e.target.value);
   $("palette").value = settings.palette;
   $("palette").onchange = (e) => change("palette", e.target.value);
   $("border").checked = settings.border;
@@ -596,8 +650,10 @@ $("settings").onclick = () => {
     $("model").add(o);
   });
   $("model").value = active ? game().model : 0;
-  $("model").onchange = (e) =>
-    run(() => start({ model: +e.target.value, reset: true }));
+  $("model").onchange = (e) => {
+    const model = +e.target.value;
+    run(() => start({ model, reset: true }));
+  };
   $("model").disabled = $("firmware").disabled = !active;
   $("clearBoot").disabled = !active?.boot;
   $("clearBoot").onclick = () =>
@@ -612,18 +668,27 @@ $("settings").onclick = () => {
     ? models[active.info[0]] +
       (active.boot ? " · Firmware SHA-256 " + active.bootId : " · Bootless")
     : "Open a game to select hardware.";
+  const storageInfo = $("storageInfo");
   $("persist").onclick = () =>
     run(async () => {
       const granted = await navigator.storage?.persist?.();
-      $("error").textContent = granted
+      storageInfo.textContent = granted
         ? "Persistent storage granted. Keep backups."
         : "Not granted. Export backups regularly.";
     });
 };
 function immersive(on) {
+  if (on === document.body.classList.contains("immersive")) return;
   document.body.classList.toggle("immersive", on);
-  $("full").ariaLabel = on ? "Exit fullscreen" : "Fullscreen";
-  $("full").textContent = on ? "Exit" : "⛶";
+  const label = on ? "Exit fullscreen" : "Fullscreen";
+  $("full").ariaLabel = $("full").title = label;
+  $("full").querySelector("span").textContent = on ? "Exit" : label;
+  if (on) $("extras").append($("profiles"), $("settings"));
+  else {
+    $("open").before($("profiles"));
+    $("help").before($("settings"));
+  }
+  $("full").focus({ preventScroll: true });
   release();
 }
 $("full").onclick = async () => {
@@ -640,8 +705,14 @@ $("full").onclick = async () => {
 };
 document.onfullscreenchange = () => immersive(!!document.fullscreenElement);
 addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !picker.open && !document.fullscreenElement)
-    immersive(false);
+  if (
+    e.key === "Escape" &&
+    !picker.open &&
+    document.body.classList.contains("immersive")
+  ) {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else immersive(false);
+  }
 });
 for (const e of ["pointerdown", "keydown"])
   addEventListener(e, () => sound.unlock(), true);

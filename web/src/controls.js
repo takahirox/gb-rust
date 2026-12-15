@@ -13,16 +13,31 @@ const keys = {
 };
 export function controls(enabled) {
   const held = new Map();
+  const pointers = new Map();
   const buttons = [...document.querySelectorAll("[data-key]")];
+  let shown = 0;
+  function pressed(mask) {
+    if (shown === mask) return;
+    shown = mask;
+    for (const b of buttons) {
+      const down = !!(mask & +b.dataset.key);
+      b.classList.toggle("pressed", down);
+      if (b.hasAttribute("aria-pressed") && b.ariaPressed !== String(down))
+        b.ariaPressed = String(down);
+    }
+  }
   function set(id, bits) {
     if (bits) held.set(id, bits);
     else held.delete(id);
     let mask = 0;
     for (const n of held.values()) mask |= n;
-    for (const b of buttons)
-      b.classList.toggle("pressed", !!(mask & +b.dataset.key));
+    pressed(mask);
   }
   function clear() {
+    for (const [id, b] of pointers) {
+      if (b.hasPointerCapture(id)) b.releasePointerCapture(id);
+    }
+    pointers.clear();
     held.clear();
     set("", 0);
   }
@@ -32,7 +47,9 @@ export function controls(enabled) {
       e.metaKey ||
       e.ctrlKey ||
       e.altKey ||
-      e.target.closest?.("dialog,input,select,textarea,[contenteditable]") ||
+      e.target.closest?.(
+        "dialog,input,select,textarea,#status,[contenteditable]",
+      ) ||
       (e.code === "Enter" && e.target.closest?.("button,a"))
     )
       return;
@@ -61,13 +78,17 @@ export function controls(enabled) {
       if (!enabled()) return;
       e.preventDefault();
       b.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, b);
       move(e);
     };
     b.onpointermove = move;
     b.onpointerup =
       b.onpointercancel =
       b.onlostpointercapture =
-        (e) => set(e.pointerId, 0);
+        (e) => {
+          pointers.delete(e.pointerId);
+          set(e.pointerId, 0);
+        };
     b.oncontextmenu = (e) => e.preventDefault();
     b.onkeydown = (e) => {
       if (enabled() && ["Space", "Enter"].includes(e.code)) {
@@ -77,6 +98,7 @@ export function controls(enabled) {
     };
   }
   addEventListener("blur", clear);
+  screen.orientation?.addEventListener("change", clear);
   addEventListener("gamepaddisconnected", clear);
   let rumbling = false;
   return {
@@ -112,6 +134,7 @@ export function controls(enabled) {
               ?.catch(() => {});
         }
       }
+      pressed((pads & 255) | (back ? 256 : 0) | (fast ? 512 : 0));
       rumbling = rumble;
       return { pads, back: !!back, fast: !!fast };
     },
