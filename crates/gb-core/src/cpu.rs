@@ -180,6 +180,11 @@ impl Machine {
         if lcd { value } else { self.peek_cpu(addr) }
     }
     fn write(&mut self, addr: u16, v: u8) {
+        // Monochrome STAT enables all sources for the write M-cycle,
+        // before the requested enables take effect.
+        if addr == 0xff41 && !self.model.advanced() {
+            self.poke_cpu(addr, 0xff);
+        }
         // The high pitch bits are sampled at timer reload, before the
         // length/trigger strobes at the end of the write.
         if matches!(addr, 0xff14 | 0xff19) && self.model.advanced() {

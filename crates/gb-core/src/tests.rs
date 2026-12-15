@@ -267,6 +267,54 @@ fn hblank_dma_waits_for_halt_to_end() {
 }
 
 #[test]
+fn stat_write_pulses_only_on_monochrome_hardware() {
+    let mut game = rom(0, 0, 0, 0);
+    game[0x100..0x102].copy_from_slice(&[0xe0, 0x41]); // LDH (STAT), A
+    for model in [Model::Dmg, Model::Sgb, Model::Sgb2, Model::Cgb, Model::Agb] {
+        let mut m = Machine::new(game.clone(), model, vec![]).unwrap();
+        for _ in 0..145 * 114 {
+            m.cycle();
+        }
+        assert_eq!(m.peek(0xff44), 145);
+        m.poke_cpu(0xff0f, 0);
+        m.cpu.r[7] = 0;
+        m.step();
+        assert_eq!(m.peek(0xff41), 0x81);
+        assert_eq!(m.peek(0xff0f) & 2 != 0, !model.advanced(), "{model:?}");
+    }
+}
+
+#[test]
+fn vblank_oam_pulse_shares_the_stat_line() {
+    for model in [Model::Dmg, Model::Cgb] {
+        for enables in [0x38, 0x20, 0x30] {
+            let mut m = Machine::new(rom(0, 0, 0, 0), model, vec![]).unwrap();
+            m.poke_cpu(0xff41, enables);
+            for _ in 0..143 * 114 + 100 {
+                m.cycle();
+            }
+            assert_eq!((m.peek(0xff44), m.ppu.mode), (143, 0));
+            m.poke_cpu(0xff0f, 0);
+            for _ in 0..12 {
+                m.cycle();
+            }
+            // Acknowledge any early CGB pulse before mode 1 takes over.
+            let pulse = if enables == 0x38 { 0 } else { 2 };
+            let (early, late) = if model == Model::Cgb {
+                (pulse, 0)
+            } else {
+                (0, pulse)
+            };
+            assert_eq!(m.peek(0xff0f) & 3, early, "{model:?} {enables:#x}");
+            m.poke_cpu(0xff0f, 0);
+            m.cycle();
+            assert_eq!((m.peek(0xff44), m.ppu.mode), (144, 1));
+            assert_eq!(m.peek(0xff0f) & 3, 1 | late, "{model:?} {enables:#x}");
+        }
+    }
+}
+
+#[test]
 fn audio_channels_and_lcd() {
     let mut m = machine();
     for (i, v) in [
@@ -422,6 +470,35 @@ fn boot_mapping_and_state_identity() {
     assert_eq!(sha(&n.snapshot()), sha(&expected))
 }
 #[test]
+fn firmware_selects_and_locks_mode_on_the_same_dual_cartridge() {
+    let mut game = rom(0, 0, 0, 0x80);
+    game[0x100] = 0x76; // HALT
+    for model in [Model::Cgb, Model::Agb] {
+        for (sys, native, key1) in [(0x04, false, 0xff), (0x80, true, 0x7e)] {
+            let mut boot = vec![0; 2304];
+            boot[..4].copy_from_slice(&[0x3e, sys, 0xe0, 0x4c]);
+            boot[0xfc..0x100].copy_from_slice(&[0x3e, 1, 0xe0, 0x50]);
+            let start = || Machine::new(game.clone(), model, boot.clone()).unwrap();
+            let mut m = start();
+            m.step();
+            m.step();
+            let pending = m.snapshot();
+            m.frame([0; 4]);
+            assert!(!m.mapped);
+            assert_eq!((m.color(), m.peek(0xff4d)), (native, key1));
+            let locked = m.snapshot();
+            let mut restored = start();
+            restored.restore(&locked).unwrap();
+            restored.poke_cpu(0xff4c, sys ^ 4);
+            assert_eq!((restored.color(), restored.peek(0xff4d)), (native, key1));
+            restored.restore(&pending).unwrap();
+            restored.poke_cpu(0xff50, 1);
+            assert_eq!(restored.color(), native);
+        }
+    }
+}
+
+#[test]
 fn compatibility_palettes_survive_firmware_handoff_and_restore() {
     let mut boot = vec![];
     let mut write = |port, value| boot.extend([0x3e, value, 0xe0, port]); // LD A,d8 / LDH
@@ -478,19 +555,48 @@ fn sgb_rom(flag: u8, licensee: u8) -> Vec<u8> {
     r
 }
 fn sgb_packet(mut pulse: impl FnMut(u8), op: u8, args: &[u8]) {
-    pulse(0);
-    pulse(48);
     let mut bytes = [0; 16];
     bytes[0] = op * 8 + 1;
     bytes[1..1 + args.len()].copy_from_slice(args);
+    sgb_data(&mut pulse, &bytes);
+    pulse(32);
+    pulse(48);
+}
+fn sgb_data(mut pulse: impl FnMut(u8), bytes: &[u8; 16]) {
+    pulse(0);
+    pulse(48);
     for b in bytes {
         for i in 0..8 {
             pulse(if b & (1 << i) == 0 { 32 } else { 16 });
             pulse(48)
         }
     }
-    pulse(32);
-    pulse(48);
+}
+
+#[test]
+fn sgb_restart_discards_unterminated_data_but_keeps_stopped_packets() {
+    let mut m = Machine::new(sgb_rom(3, 0x33), Model::Sgb, vec![]).unwrap();
+    for _ in 0..16 {
+        sgb_data(|v| m.poke_cpu(0xff00, v), &[0; 16]);
+    }
+    m.restore(&m.snapshot()).unwrap();
+    sgb_packet(|v| m.poke_cpu(0xff00, v), 17, &[1]);
+    assert_eq!(m.players(), 2);
+
+    // PAL01 gives palette 1 a distinct shade 1. Only the last byte of
+    // this seven-packet ATTR_LIN assigns that palette to column 1.
+    sgb_packet(|v| m.poke_cpu(0xff00, v), 0, &[0, 0, 0, 0, 0, 0, 0, 0, 31]);
+    let mut lines = [0; 112];
+    lines[0] = 5 << 3 | 7;
+    lines[1] = 110;
+    lines[111] = 0x21;
+    for packet in lines.as_chunks::<16>().0 {
+        sgb_data(|v| m.poke_cpu(0xff00, v), packet);
+        m.restore(&m.snapshot()).unwrap();
+        m.poke_cpu(0xff00, 32);
+        m.poke_cpu(0xff00, 48);
+    }
+    assert_eq!(m.adapter.as_mut().unwrap().pixel(8, 0, 1), Some(31));
 }
 
 #[test]

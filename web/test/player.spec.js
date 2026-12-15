@@ -275,6 +275,68 @@ test("WASM and native parity across models", async ({ page: p }) => {
     if (id === "super") expect(result.players).toBe(2);
   }
 });
+test("interrupted SGB packets survive WASM restore and rewind", async ({
+  page: p,
+}) => {
+  await ready(p);
+  const rom = fixture("super");
+  // Loop over a start pulse and 128 zero bits, omitting the stop bit.
+  let pc = 0x150;
+  for (const value of [0, ...Array(128).fill(0x20)]) {
+    rom.set([0x3e, value, 0xe0, 0, 0x3e, 0x30, 0xe0, 0], pc);
+    pc += 8;
+  }
+  rom.set([0xc3, 0x50, 1], pc);
+  const result = await p.evaluate(async (data) => {
+    const { machine, History, Sound } = await import("./machine.js");
+    const { identify } = await import("./storage.js");
+    const core = await machine();
+    core.stage(
+      Uint8Array.from(atob(data), (c) => c.charCodeAt(0)),
+      3,
+    );
+    core.commit();
+    const history = new History();
+    const sound = new Sound();
+    const initial = await identify(core.snapshot());
+    for (let i = 0; i < 8; i++) history.record(core, 0);
+    const eighth = core.snapshot();
+    history.record(core, 0);
+    const ninth = await identify(core.snapshot());
+    // A rejected restore must leave the group and byte budget intact.
+    const group = history.groups.at(-1);
+    const bytes = history.bytes;
+    group.state[0] ^= 1;
+    let retained = false;
+    try {
+      history.pop(core, sound);
+    } catch {
+      retained = history.groups.at(-1) === group && history.bytes === bytes;
+    }
+    group.state[0] ^= 1;
+    const one = history.pop(core, sound);
+    const rewound = await identify(core.snapshot());
+    core.frame(0);
+    const replay = await identify(core.snapshot());
+    const eight = history.pop(core, sound);
+    return {
+      retained,
+      frames: [one, eight],
+      bytes: history.bytes,
+      restored: rewound === (await identify(eighth)),
+      deterministic: replay === ninth,
+      atStart: (await identify(core.snapshot())) === initial,
+    };
+  }, rom.toString("base64"));
+  expect(result).toEqual({
+    retained: true,
+    frames: [1, 8],
+    bytes: 0,
+    restored: true,
+    deterministic: true,
+    atStart: true,
+  });
+});
 test("library, cancel, invalid media and firmware, profiles, retained saves", async ({
   page: p,
 }) => {

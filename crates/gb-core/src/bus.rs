@@ -196,9 +196,16 @@ impl Machine {
                     self.source = (v as u16) << 8;
                     self.dma = 162
                 }
-                80 => {
-                    if v != 0 {
-                        self.mapped = false
+                // SYS selects the mode for handoff. Firmware retains access
+                // to color registers until it unmaps itself with FF50.
+                76 if self.mapped && self.model.advanced() => self.native = v & 4 == 0,
+                80 if self.mapped && v != 0 => {
+                    self.mapped = false;
+                    if self.model.advanced() && !self.native {
+                        self.io[77] = 0; // Normal speed
+                        self.io[79] = 0; // VRAM bank 0
+                        self.io[85] = 0xff; // Disable HBlank DMA
+                        self.io[112] = 0; // WRAM bank 1
                     }
                 }
                 1 | 15 | 66 | 67 | 71..=75 | 128..=255 => self.io[i] = v,

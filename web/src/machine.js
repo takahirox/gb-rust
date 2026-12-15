@@ -109,9 +109,10 @@ export class History {
     return pcm;
   }
   pop(core, sound) {
-    const g = this.groups.pop();
+    const g = this.groups.at(-1);
     if (!g) return 0;
     core.restore(g.state);
+    this.groups.pop();
     this.bytes -= g.state.length;
     for (const pcm of g.audio.reverse()) {
       this.bytes -= pcm.byteLength;
