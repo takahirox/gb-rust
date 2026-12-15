@@ -12,6 +12,7 @@ pub use cpu::Cpu;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 pub const DOTS: u64 = 70224;
+const SPEED_SWITCH_CYCLES: u16 = 2050;
 pub fn sha(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
@@ -64,7 +65,10 @@ pub struct Machine {
     dma: u16,
     restarting: bool,
     source: u16,
-    stall: u32,
+    // Split the original little-endian u32 stall slot without moving
+    // subsequent snapshot fields. DMA counts dots, STOP counts M-cycles.
+    stall: u16,
+    speed_switch: u16,
     pads: [u8; 4],
     serial_count: u16,
     serial_bits: u8,
@@ -127,7 +131,7 @@ impl Machine {
             ] {
                 apu.write(&mut io, a, v, !model.advanced())
             }
-            ppu.lcd(&mut io);
+            ppu.lcd(&mut io, adapter.is_some());
             Cpu::post_boot(model, native, cart.rom[333])
         };
         let div = if mapped {
@@ -169,6 +173,7 @@ impl Machine {
             restarting: false,
             source: 0,
             stall: 0,
+            speed_switch: 0,
             pads: [0; 4],
             serial_count: div.wrapping_add(4),
             serial_bits: 0,
@@ -231,6 +236,7 @@ impl Machine {
             || m.serial_bits > 8
             || m.dma > 162
             || m.stall > 10000
+            || m.speed_switch > SPEED_SWITCH_CYCLES
             || m.dots > u64::MAX / 2
             || m.frame_end > m.dots
         {

@@ -333,6 +333,52 @@ test("library, cancel, invalid media and firmware, profiles, retained saves", as
   await open(p);
   expect(await data(p)).toEqual(original);
 });
+test("a queued Save cannot overwrite the next profile's selected state", async ({
+  page: p,
+}) => {
+  await ready(p);
+  await open(p);
+  await p.click("#profiles");
+  await p.getByText("New save", { exact: true }).click();
+  await expect(p.locator("#profile")).toHaveText("Save 2");
+  await p.keyboard.down("ArrowRight");
+  await p.waitForTimeout(200);
+  await p.keyboard.up("ArrowRight");
+  await p.click("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await p.click("#states");
+  const original = await getFile(p, "Export");
+  await p.click("#close");
+  await p.click("#profiles");
+  await p.locator("#items").getByText("Save 1").click();
+  await expect(p.locator("#profile")).toHaveText("Save 1");
+
+  await p.evaluate(async () => {
+    const { Store } = await import("./storage.js");
+    const write = Store.prototype.write;
+    Store.prototype.write = async function (meta, changes) {
+      if (meta.last.profile !== this.meta.last.profile) {
+        Store.prototype.write = write;
+        await new Promise((resolve) => (window.finishSwitch = resolve));
+      }
+      return write.call(this, meta, changes);
+    };
+  });
+  await p.click("#profiles");
+  await p.locator("#items").getByText("Save 2").click();
+  await p.waitForFunction(() => !!window.finishSwitch);
+  await p.click("#close");
+  await expect(p.locator("#profile")).toHaveText("Save 1");
+  await expect(p.locator("#target")).toHaveText("New state");
+  await p.click("#save");
+  await p.evaluate(() => window.finishSwitch());
+  await expect(p.locator("#profile")).toHaveText("Save 2");
+  await expect(p.locator("#status")).toContainText("Check selection and retry");
+  await p.click("#states");
+  await expect(p.locator("#items img")).toHaveCount(1);
+  expect((await getFile(p, "Export")).equals(original)).toBe(true);
+});
+
 test("manual states, overwrite, export, import, validation and separate resume", async ({
   page: p,
 }) => {
@@ -552,6 +598,59 @@ test("sliding multi-touch, controller, disconnect, blur and hidden tab", async (
   await p.waitForTimeout(180);
   expect((await data(p)).subarray(0, 2)).toEqual(b.subarray(0, 2));
 });
+test("mute and volume preserve speed and rewind until key release", async ({
+  page: p,
+}) => {
+  await ready(p);
+  await p.evaluate(async () => {
+    const { History, Sound } = await import("./machine.js");
+    const record = History.prototype.record;
+    const pop = History.prototype.pop;
+    const play = Sound.prototype.play;
+    window.forward = window.backward = 0;
+    History.prototype.record = function (...args) {
+      window.forward++;
+      return record.apply(this, args);
+    };
+    History.prototype.pop = function (...args) {
+      const frames = pop.apply(this, args);
+      window.backward += frames;
+      return frames;
+    };
+    Sound.prototype.play = function (pcm, speed, reverse) {
+      window.playback = [reverse ? -1 : speed, this.level];
+      play.call(this, pcm, speed, reverse);
+    };
+  });
+  await open(p);
+  const playback = () => p.evaluate(() => window.playback);
+  await p.keyboard.down("f");
+  await expect.poll(playback).toEqual([2, 1]);
+  await p.click("#mute");
+  await expect.poll(playback).toEqual([2, 0]);
+  await p.locator("#volume").fill("50");
+  await expect.poll(playback).toEqual([2, 0.5]);
+  await expect
+    .poll(() => p.evaluate(() => window.forward))
+    .toBeGreaterThan(120);
+  await p.keyboard.up("f");
+  await expect.poll(playback).toEqual([1, 0.5]);
+
+  await p.locator("canvas").focus();
+  await p.keyboard.down("r");
+  await expect.poll(playback).toEqual([-1, 0.5]);
+  const frames = await p.evaluate(() => window.forward);
+  await p.click("#mute");
+  await expect.poll(playback).toEqual([-1, 0]);
+  const rewound = await p.evaluate(() => window.backward);
+  await p.locator("#volume").fill("75");
+  await expect.poll(playback).toEqual([-1, 0.75]);
+  expect(await p.evaluate(() => window.backward)).toBeGreaterThan(rewound);
+  expect(await p.evaluate(() => window.forward)).toBe(frames);
+  await p.keyboard.up("r");
+  await expect.poll(playback).toEqual([1, 0.75]);
+});
+
 test("speed holds, gesture audio, gain, reverse PCM and history bound", async ({
   page: p,
 }) => {

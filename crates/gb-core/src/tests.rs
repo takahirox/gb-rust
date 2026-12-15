@@ -156,6 +156,92 @@ fn color_bus_dma_and_speed() {
     assert_eq!(m.dots - d, 2)
 }
 #[test]
+fn speed_switch_pauses_divider_for_2050_machine_cycles() {
+    let mut m = Machine::new(rom(0, 0, 0, 192), Model::Cgb, vec![]).unwrap();
+    // STOP, LDH A,(DIV), NOP, then repeat in the opposite direction.
+    m.cart.rom[256..266].copy_from_slice(&[0x10, 0, 0xf0, 4, 0].repeat(2));
+    m.poke_cpu(0xff04, 0);
+    m.poke_cpu(0xff07, 5); // TIMA increments every 16 CPU clocks.
+    for (key1, dots) in [(0xfe, 2), (0x7e, 4)] {
+        m.poke_cpu(0xff4d, 1);
+        m.step();
+        assert_eq!(m.peek(0xff4d), key1);
+        let pc = m.cpu.pc;
+        let start = m.dots;
+        let tima = m.peek(0xff05);
+        for i in 0..2050 {
+            if i == 1024 {
+                let state = m.snapshot();
+                m.step();
+                m.restore(&state).unwrap();
+            }
+            m.step();
+            assert_eq!(m.cpu.pc, pc);
+            assert_eq!(m.div, 0);
+            assert_eq!(m.peek(0xff05), tima);
+        }
+        assert_eq!(m.dots - start, 2050 * dots);
+        m.step();
+        assert_eq!(m.cpu.r[7], 0);
+        assert_eq!(m.div, 12);
+        m.step();
+        assert_eq!(m.peek(0xff05), tima + 1);
+    }
+}
+
+fn start_hblank_dma() -> Machine {
+    let mut m = Machine::new(rom(0, 0, 0, 192), Model::Cgb, vec![]).unwrap();
+    m.poke_cpu(0xc000, 0x42);
+    m.poke_cpu(0xff51, 0xc0);
+    // Enter mode 2 on line 1 so no block is copied immediately.
+    for _ in 0..113 {
+        m.cycle();
+    }
+    assert_eq!(m.peek(0xff41) & 3, 2);
+    m.poke_cpu(0xff55, 0x83);
+    assert_eq!(m.peek(0xff55), 3);
+    m
+}
+
+#[test]
+fn cancelling_hblank_dma_preserves_remaining_length() {
+    let mut m = start_hblank_dma();
+    m.poke_cpu(0xff55, 0);
+    assert_eq!(m.peek(0xff55), 0x83);
+    for _ in 0..114 {
+        m.cycle();
+    }
+    assert_eq!(m.peek(0x8000), 0);
+    m.poke_cpu(0xff55, 0x83);
+    for _ in 0..114 {
+        m.cycle();
+    }
+    assert_eq!(m.peek(0x8000), 0x42);
+    m.poke_cpu(0xff55, 0x7f);
+    assert_eq!(m.peek(0xff55), 0x82);
+}
+
+#[test]
+fn hblank_dma_waits_for_halt_to_end() {
+    let mut m = start_hblank_dma();
+    m.cart.rom[256] = 0x76;
+    for _ in 0..4 * 114 {
+        m.step();
+    }
+    assert!(m.cpu.halted);
+    assert_eq!(m.peek(0x8000), 0);
+    assert_eq!(m.peek(0xff55), 3);
+    m.poke_cpu(0xffff, 1);
+    m.poke_cpu(0xff0f, 1);
+    for _ in 0..4 * 114 {
+        m.step();
+    }
+    assert!(!m.cpu.halted);
+    assert_eq!(m.peek(0x8000), 0x42);
+    assert_eq!(m.peek(0xff55), 0xff);
+}
+
+#[test]
 fn audio_channels_and_lcd() {
     let mut m = machine();
     for (i, v) in [
@@ -295,25 +381,56 @@ fn boot_mapping_and_state_identity() {
     assert_eq!(n.audio, pcm);
     assert_eq!(sha(&n.snapshot()), sha(&expected))
 }
+fn sgb_packet(mut pulse: impl FnMut(u8), op: u8, arg: u8) {
+    pulse(0);
+    pulse(48);
+    let mut bytes = [0; 16];
+    bytes[0] = op * 8 + 1;
+    bytes[1] = arg;
+    for b in bytes {
+        for i in 0..8 {
+            pulse(if b & (1 << i) == 0 { 32 } else { 16 });
+            pulse(48)
+        }
+    }
+    pulse(32);
+    pulse(48);
+}
+
+#[test]
+fn sgb_freeze_survives_lcd_shutdown_and_tile_transfer() {
+    for model in [Model::Sgb, Model::Sgb2] {
+        let mut m = Machine::new(rom(0, 0, 0, 0), model, vec![]).unwrap();
+        m.cart.rom[256] = 0x76; // HALT while the LCD runs.
+        m.frame([0; 4]);
+        let white = m.video(false, false);
+        assert!(white.iter().all(|&v| v == 255));
+        assert_eq!(&m.video(true, false)[..4], &[255; 4]);
+        sgb_packet(|v| m.poke_cpu(0xff00, v), 23, 1); // MASK_EN
+        m.poke_cpu(0xff40, 0);
+        assert!(m.video(false, false) == white);
+        for addr in 0x8000..0x8010 {
+            m.poke_cpu(addr, 0xff);
+        }
+        sgb_packet(|v| m.poke_cpu(0xff00, v), 19, 0); // CHR_TRN
+        m.poke_cpu(0xff40, 0x91);
+        m.frame([0; 4]);
+        // The transferred tile changes the border while the game stays frozen.
+        assert_eq!(&m.video(true, false)[..4], &[0, 0, 0, 255]);
+        assert!(m.video(false, false) == white);
+        sgb_packet(|v| m.poke_cpu(0xff00, v), 23, 0);
+        m.frame([0; 4]);
+        assert!(m.video(false, false) == [0, 0, 0, 255].repeat(160 * 144));
+    }
+}
+
 #[test]
 fn adapter_mask_and_border() {
     let mut s = sgb::Adapter::default();
     let mut data = vec![0; 4096];
     data[0] = 128;
     fn send(s: &mut sgb::Adapter, op: u8, arg: u8, data: &[u8]) {
-        s.pulse(0);
-        s.pulse(48);
-        let mut bytes = [0; 16];
-        bytes[0] = op * 8 + 1;
-        bytes[1] = arg;
-        for b in bytes {
-            for i in 0..8 {
-                s.pulse(if b & (1 << i) == 0 { 32 } else { 16 });
-                s.pulse(48)
-            }
-        }
-        s.pulse(32);
-        s.pulse(48);
+        sgb_packet(|v| s.pulse(v), op, arg);
         if op == 19 || op == 20 {
             for y in 0..104 {
                 for x in 0..160 {
