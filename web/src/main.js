@@ -61,27 +61,44 @@ function release() {
   debt = 0;
   rate = 1;
 }
+function bindSelection(fn) {
+  // A flush always checkpoints the live session. User actions belong to
+  // the game, profile and state the player saw when clicking.
+  if (fn === flush) return fn;
+  const session = active;
+  const origin = active && profile(game());
+  return () => {
+    const current = active && profile(game());
+    if (
+      session !== active ||
+      origin?.id !== current?.id ||
+      origin?.target !== current?.target
+    )
+      throw Error("Game, profile or state changed. Check selection and retry.");
+    return fn();
+  };
+}
 // Serialize actions, including autosaves, to avoid losing a quick second
 // change while the previous transaction is still in flight.
 const pending = [];
-async function run(fn, automatic = false) {
+async function run(fn, preserveInput = false) {
   if (busy) {
     if (pending.length >= 24) {
       problem(Error("Storage busy. Try again."));
       return;
     }
-    pending.push([fn, automatic]);
+    pending.push([bindSelection(fn), preserveInput]);
     return;
   }
   busy = true;
-  if (!automatic) release();
+  if (!preserveInput) release();
   try {
     await fn();
   } catch (e) {
     problem(e);
   } finally {
     busy = false;
-    if (!automatic) last = 0;
+    if (!preserveInput) last = 0;
     sync();
     if (pending.length) run(...pending.shift());
   }
@@ -528,7 +545,7 @@ function change(k, v) {
   settings[k] = v;
   sync();
   dirty = true;
-  if (db.meta) run(flush);
+  if (db.meta) run(flush, k === "muted");
 }
 $("mute").onclick = () => change("muted", !settings.muted);
 $("volume").oninput = (e) => {
@@ -537,7 +554,7 @@ $("volume").oninput = (e) => {
   sync();
   dirty = true;
 };
-$("volume").onchange = () => run(flush);
+$("volume").onchange = () => run(flush, true);
 for (const id of ["scale", "filter"])
   $(id).onchange = (e) => change(id, e.target.value);
 $("settings").onclick = () => {

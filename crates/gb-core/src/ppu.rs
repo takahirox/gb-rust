@@ -166,19 +166,20 @@ impl Ppu {
         }
         self.stat = line
     }
-    pub fn lcd(&mut self, io: &mut [u8]) {
+    pub fn lcd(&mut self, io: &mut [u8], sgb: bool) {
         self.dot = 0;
         self.line = 0;
         self.window = 0;
         self.wy = false;
         self.mode = 0;
         io[68] = 0;
-        if io[64] & 128 == 0 {
-            self.pixels.fill(0)
-        } else {
+        if io[64] & 128 != 0 {
             // The first line skips the initial OAM search.
             self.dot = 4;
             self.wy = io[74] == 0
+        } else if !sgb {
+            // The SGB retains its displayed picture while the LCD is off.
+            self.pixels.fill(0)
         }
         self.stat(io)
     }

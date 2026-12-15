@@ -254,7 +254,7 @@ impl Machine {
             self.cart.tick(4, self.model.hz());
             return;
         }
-        if self.cpu.locked || self.stall > 0 {
+        if self.cpu.locked || self.stall > 0 || self.speed_switch > 0 {
             self.cycle();
             return;
         }
@@ -315,7 +315,7 @@ impl Machine {
                         self.reset_div();
                         if self.color() && self.io[0x4d] & 1 != 0 {
                             self.io[0x4d] = (self.io[0x4d] ^ 128) & 128;
-                            self.stall = 8200
+                            self.speed_switch = SPEED_SWITCH_CYCLES
                         } else {
                             self.cpu.stopped = true
                         }

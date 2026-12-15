@@ -181,7 +181,7 @@ impl Machine {
                     let old = self.io[64];
                     self.io[64] = v;
                     if (old ^ v) & 128 != 0 {
-                        self.ppu.lcd(&mut self.io)
+                        self.ppu.lcd(&mut self.io, self.adapter.is_some())
                     }
                 }
                 65 | 69 => {
@@ -206,7 +206,7 @@ impl Machine {
                 79 | 81..=84 | 108 | 112 | 116 => self.io[i] = v,
                 85 => {
                     if self.io[i] < 128 && v < 128 {
-                        self.io[i] = v | 128;
+                        self.io[i] |= 128;
                         return;
                     }
                     self.io[i] = v & 127;
@@ -283,13 +283,18 @@ impl Machine {
     pub(crate) fn cycle(&mut self) {
         let dots = if self.io[77] & 128 != 0 { 2 } else { 4 };
         self.dots += dots;
-        self.stall = self.stall.saturating_sub(dots as u32);
-        self.reloaded = std::mem::take(&mut self.reload);
-        if self.reloaded {
-            self.io[5] = self.io[6];
-            self.io[15] |= 4
+        self.stall = self.stall.saturating_sub(dots as u16);
+        if self.speed_switch > 0 {
+            // STOP freezes DIV, including its timer and APU sequencer edges.
+            self.speed_switch -= 1;
+        } else {
+            self.reloaded = std::mem::take(&mut self.reload);
+            if self.reloaded {
+                self.io[5] = self.io[6];
+                self.io[15] |= 4
+            }
+            self.set_div(self.div.wrapping_add(4));
         }
-        self.set_div(self.div.wrapping_add(4));
         let color = self.color();
         self.serial_count = self.serial_count.wrapping_add(4);
         let mask = if color && self.io[2] & 2 != 0 {
@@ -318,6 +323,7 @@ impl Machine {
             self.model.advanced(),
             self.adapter.as_mut(),
         ) && self.io[85] < 128
+            && !self.cpu.halted
         {
             self.block()
         }
