@@ -32,12 +32,13 @@ const getFile = async (p, text) => {
 };
 async function data(p) {
   await p.click("#profiles");
-  const bytes = await getFile(p, "Export current");
+  const bytes = await getFile(p, "Export current save data");
   await p.click("#close");
   return bytes;
 }
 const views = [
   [1280, 800],
+  [1440, 960],
   [390, 844],
   [320, 640],
   [320, 568],
@@ -54,7 +55,7 @@ async function geometry(p, width, height, full) {
   const info = await p.evaluate(() => {
     const boxes = {};
     for (const el of document.querySelectorAll(
-      "#screen,#tools,#notice,#library,#directions,#actions,.system,.group button,canvas",
+      "#screen,#tools,#notice,#library,#directions,#actions,.system,#tools button,#tools input,#tools select,#open,#profiles,canvas",
     )) {
       const { x, y, right, bottom, width, height } = el.getBoundingClientRect();
       if (width && height)
@@ -97,7 +98,61 @@ async function geometry(p, width, height, full) {
           a + " " + c,
         ).toBeTruthy();
       }
-  if (width <= 850) expect(b.directions).toBeTruthy();
+  const controls = [
+    "play",
+    "reset",
+    "full",
+    "back",
+    "fast",
+    "speed",
+    "mute",
+    "volume",
+    "filter",
+  ];
+  if (!full) controls.push("scale", "open");
+  if (width <= 850) controls.push("select", "start");
+  if (await p.locator("#play").isEnabled())
+    controls.push("states", "save", "load", "profiles");
+  for (const [i, id] of controls.entries()) {
+    const r = b[id];
+    expect(r, id).toBeTruthy();
+    expect(r.height, id).toBeGreaterThanOrEqual(30);
+    for (const other of controls.slice(0, i)) {
+      const s = b[other];
+      expect(
+        r.right <= s.x + 0.2 ||
+          r.bottom <= s.y + 0.2 ||
+          s.right <= r.x + 0.2 ||
+          s.bottom <= r.y + 0.2,
+        id + " overlaps " + other,
+      ).toBeTruthy();
+    }
+  }
+  if (width <= 850) {
+    expect(b.directions).toBeTruthy();
+    for (const key of await p
+      .locator("#directions button,#actions button,.system")
+      .all()) {
+      const box = await key.boundingBox();
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
+    if (width > height) {
+      expect(b.directions.right).toBeLessThanOrEqual(b.canvas.x);
+      expect(b.actions.x).toBeGreaterThanOrEqual(b.canvas.right);
+      if (!full) expect(b.library.y).toBeGreaterThanOrEqual(b.canvas.bottom);
+    } else {
+      expect(b.directions.y).toBeGreaterThanOrEqual(b.canvas.bottom);
+      if (!full) {
+        expect(b.library.y).toBeGreaterThanOrEqual(b.tools.bottom);
+        expect(b.directions.y).toBeGreaterThanOrEqual(b.library.bottom);
+      }
+    }
+  } else if (!full) {
+    expect(b.library.x - b.screen.right).toBeCloseTo(32);
+    expect(b.tools.y - b.screen.bottom).toBeCloseTo(16);
+    expect(b.screen.width - b.canvas.width).toBeCloseTo(24);
+    expect(b.play.y).toBe(b.filter.y);
+  }
   if (full) expect(b.library).toBeFalsy();
   const layout = () =>
     p
@@ -106,6 +161,8 @@ async function geometry(p, width, height, full) {
         elements.map((e) => e.getBoundingClientRect().toJSON()),
       );
   const before = await layout();
+  const message = await p.locator("#status").textContent();
+  const retryHidden = await p.locator("#retry").isHidden();
   await p.evaluate(() => {
     document.getElementById("status").textContent = "Save failed. ".repeat(35);
     document.getElementById("retry").hidden = false;
@@ -115,6 +172,14 @@ async function geometry(p, width, height, full) {
     document.getElementById("status").textContent = "";
     document.getElementById("retry").hidden = true;
   });
+  expect(await layout()).toEqual(before);
+  await p.evaluate(
+    ([message, hidden]) => {
+      document.getElementById("status").textContent = message;
+      document.getElementById("retry").hidden = hidden;
+    },
+    [message, retryHidden],
+  );
 }
 test("responsive player", async ({ page: p }) => {
   await p.addInitScript(() => {
@@ -124,6 +189,7 @@ test("responsive player", async ({ page: p }) => {
   await expect(p.locator("#play")).toBeDisabled();
   for (const [width, height] of views) {
     await p.setViewportSize({ width, height });
+    await geometry(p, width, height, false);
     await capture(
       p,
       width === 1280 ? "empty" : "empty-" + width + "x" + height,
@@ -132,8 +198,17 @@ test("responsive player", async ({ page: p }) => {
       await p.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
   }
-  for (const id of ["dmg", "color", "super"]) {
-    await open(p, id);
+  for (const id of ["dmg", "color", "super", "borderless"]) {
+    if (id === "borderless") {
+      await p.click("#settings");
+      await p.uncheck("#border");
+      await p.click("#close");
+      await expect(p.locator("canvas")).toHaveAttribute("width", "160");
+    } else await open(p, id);
+    await expect(p.locator("canvas")).toHaveAttribute(
+      "width",
+      id === "super" ? "256" : "160",
+    );
     for (const [width, height] of views) {
       await p.setViewportSize({ width, height });
       for (const full of [false, true]) {
@@ -146,6 +221,28 @@ test("responsive player", async ({ page: p }) => {
     }
   }
 });
+test("narrow landscape keeps the game name and both pickers clear of Select and Start", async ({
+  page: p,
+}) => {
+  await ready(p);
+  await open(p);
+  for (const width of [324, 350, 375]) {
+    await p.setViewportSize({ width, height: 320 });
+    await geometry(p, width, 320, false);
+    await expect(p.locator("#name")).toHaveText("star.gb");
+    await panelFits(p, "#name");
+    for (const [button, title] of [
+      ["#open", "Change game"],
+      ["#profiles", "Save data"],
+    ]) {
+      await p.click(button);
+      await expect(p.locator("#heading")).toHaveText(title);
+      await panelFits(p, "#picker");
+      await p.click("#close");
+    }
+  }
+});
+
 test("native fullscreen and game picker", async ({ page: p }) => {
   await ready(p);
   await open(p);
@@ -198,7 +295,7 @@ test("input, pause, rewind branch and settings", async ({ page: p }) => {
   await p.reload();
   await expect(p.locator("#play")).toBeEnabled();
   await expect(p.locator("#scale")).toHaveValue("2");
-  await expect(p.locator("#mute")).toHaveText("Unmute");
+  await expect(p.locator("#mute")).toHaveAttribute("aria-pressed", "true");
   await expect(p.locator("#filter")).toHaveValue("Pixel");
   await p.click("#settings");
   await expect(p.locator("#palette")).toHaveValue("Grayscale");
@@ -725,10 +822,7 @@ test("sliding multi-touch, controller, disconnect, blur and hidden tab", async (
   await p.waitForTimeout(180);
   expect((await data(p)).subarray(0, 2)).toEqual(b.subarray(0, 2));
 });
-test("mute and volume preserve speed and rewind until key release", async ({
-  page: p,
-}) => {
-  await ready(p);
+async function observePlayback(p) {
   await p.evaluate(async () => {
     const { History, Sound } = await import("./machine.js");
     const record = History.prototype.record;
@@ -749,8 +843,53 @@ test("mute and volume preserve speed and rewind until key release", async ({
       play.call(this, pcm, speed, reverse);
     };
   });
+  return () => p.evaluate(() => window.playback);
+}
+
+test("multiplier changes preserve held speed and rewind priority until keyup", async ({
+  page: p,
+}) => {
+  await ready(p);
+  const playback = await observePlayback(p);
   await open(p);
-  const playback = () => p.evaluate(() => window.playback);
+  await p.focus("#fast");
+  await p.keyboard.down("f");
+  await expect.poll(playback).toEqual([2, 1]);
+  await p.keyboard.press("Tab");
+  await expect(p.locator("#speed")).toBeFocused();
+  await p.keyboard.press("3");
+  await expect(p.locator("#speed")).toHaveValue("3");
+  await expect.poll(playback).toEqual([3, 1]);
+  await expect
+    .poll(() => p.evaluate(() => window.forward))
+    .toBeGreaterThan(120);
+
+  await p.focus("#fast");
+  await p.keyboard.down("r");
+  await expect.poll(playback).toEqual([-1, 1]);
+  const frames = await p.evaluate(() => window.forward);
+  await p.keyboard.press("Tab");
+  await expect(p.locator("#speed")).toBeFocused();
+  await p.keyboard.press("4");
+  await expect(p.locator("#speed")).toHaveValue("4");
+  const rewound = await p.evaluate(() => window.backward);
+  await expect
+    .poll(() => p.evaluate(() => window.backward))
+    .toBeGreaterThan(rewound);
+  expect(await p.evaluate(() => window.forward)).toBe(frames);
+  await p.keyboard.up("r");
+  await expect.poll(playback).toEqual([4, 1]);
+  await p.keyboard.up("f");
+  await expect.poll(playback).toEqual([1, 1]);
+  await expect(p.locator(".pressed")).toHaveCount(0);
+});
+
+test("mute and volume preserve speed and rewind until key release", async ({
+  page: p,
+}) => {
+  await ready(p);
+  const playback = await observePlayback(p);
+  await open(p);
   await p.keyboard.down("f");
   await expect.poll(playback).toEqual([2, 1]);
   await p.click("#mute");
@@ -812,9 +951,8 @@ test("speed holds, gesture audio, gain, reverse PCM and history bound", async ({
     .poll(() => p.evaluate(() => samples.some((s) => s.unlocked === "running")))
     .toBeTruthy();
   for (const speed of [0.25, 0.5, 0.75, 1.5, 2, 3, 4, 8]) {
-    await p.click("#settings");
     await p.selectOption("#speed", String(speed));
-    await p.click("#close");
+    await p.locator("canvas").focus();
     await p.keyboard.down("f");
     await expect
       .poll(() => p.evaluate(() => samples.at(-1)?.speed))
@@ -922,6 +1060,58 @@ test("firmware identity and compact fullscreen save controls", async ({
   await expect(p.locator("dialog")).toBeHidden();
   await p.click("#load");
   await expect(p.locator("#status")).toHaveText("State loaded");
+});
+
+test("reverse tab navigation sends no gameplay input", async ({ page: p }) => {
+  await ready(p);
+  await open(p);
+  await p.evaluate(async () => {
+    const { History } = await import("./machine.js");
+    const record = History.prototype.record;
+    window.inputs = [];
+    History.prototype.record = function (core, pads) {
+      window.inputs.push(pads);
+      return record.call(this, core, pads);
+    };
+  });
+  async function reverseTabTo(target) {
+    await p.keyboard.press("Tab");
+    await expect(p.locator(target)).toBeFocused();
+    const count = await p.evaluate(() => window.inputs.length);
+    await p.waitForFunction((n) => window.inputs.length > n, count);
+  }
+  for (const key of ["ShiftLeft", "ShiftRight"]) {
+    await p.focus("#states");
+    await p.keyboard.down(key);
+    await reverseTabTo("#reset");
+    await p.keyboard.up(key);
+    expect(await p.evaluate(() => [...new Set(window.inputs)])).toEqual([0]);
+
+    await p.locator("canvas").evaluate((canvas) => {
+      canvas.focus();
+      canvas.addEventListener("blur", () => (window.inputs = []), {
+        once: true,
+      });
+    });
+    await p.keyboard.down(key);
+    await p.waitForFunction(() => window.inputs.at(-1) === 64);
+    await reverseTabTo("header a");
+    await reverseTabTo("#help");
+    await reverseTabTo("#settings");
+    expect(await p.evaluate(() => [...new Set(window.inputs)]), key).toEqual([
+      0,
+    ]);
+    await p.keyboard.up(key);
+  }
+
+  await p.focus("canvas");
+  await p.keyboard.down("x");
+  await p.keyboard.down("ShiftLeft");
+  await p.waitForFunction(() => window.inputs.at(-1) === (16 | 64));
+  await reverseTabTo("header a");
+  expect(await p.evaluate(() => window.inputs.at(-1))).toBe(16);
+  await p.keyboard.up("ShiftLeft");
+  await p.keyboard.up("x");
 });
 
 test("four standard pads, keyboard mapping and shortcuts in dialogs", async ({
@@ -1143,3 +1333,676 @@ for (const halted of [false, true]) {
     expect((await data(p))[46]).toBe(expected);
   });
 }
+test("control order, names, scale limits and persistent preferences", async ({
+  page: p,
+}) => {
+  await ready(p);
+  const order = () =>
+    p
+      .locator("#tools :is(button, select, input):visible")
+      .evaluateAll((es) => es.map((e) => e.id));
+  const adjustments = [
+    "full",
+    "back",
+    "fast",
+    "speed",
+    "mute",
+    "volume",
+    "scale",
+    "filter",
+  ];
+  expect(await order()).toEqual(["play", "reset", ...adjustments]);
+  for (const id of ["play", "reset", "full", "fast", "back"])
+    await expect(p.locator("#" + id)).toBeDisabled();
+  for (const id of ["states", "save", "load", "profiles"])
+    await expect(p.locator("#" + id)).toBeHidden();
+  for (const id of ["mute", "volume", "speed", "scale", "filter", "settings"])
+    await expect(p.locator("#" + id)).toBeEnabled();
+  await expect(p.locator("#current")).toContainText("None");
+  await expect(p.locator("#speed")).toHaveValue("2");
+  await expect(p.locator("#speed")).toHaveAccessibleName("Speed multiplier");
+  await expect(p.locator("#speed option")).toHaveText([
+    "0.25×",
+    "0.5×",
+    "0.75×",
+    "1.5×",
+    "2×",
+    "3×",
+    "4×",
+    "8×",
+  ]);
+  const size = async () => (await p.locator("canvas").boundingBox()).width;
+  for (const n of [1, 2, 3]) {
+    await p.selectOption("#scale", String(n));
+    expect(await size()).toBeCloseTo(160 * n, 1);
+  }
+  const before = await size();
+  await open(p);
+  expect(await size()).toBe(before);
+  expect(await order()).toEqual([
+    "play",
+    "reset",
+    "states",
+    "save",
+    "load",
+    ...adjustments,
+  ]);
+  await expect(p.locator("#library #profiles")).toContainText("Save 1");
+  await expect(p.locator("#load")).toBeDisabled();
+  await expect(p.locator("#fast")).toHaveAccessibleName("Hold for speed");
+  await expect(p.locator("#back")).toHaveAccessibleName("Hold to rewind");
+  await expect(p.locator("#mute")).toHaveAccessibleName("Mute");
+  await p.selectOption("#scale", "Fit");
+  expect(await size()).toBeGreaterThan(before);
+  await p.selectOption("#speed", "0.5");
+  await expect(p.locator("#fast")).toHaveAttribute("aria-pressed", "false");
+  await p.locator("#volume").fill("42");
+  await p.click("#mute");
+  await p.click("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await p.reload();
+  await expect(p.locator("#speed")).toHaveValue("0.5");
+  await expect(p.locator("#volume")).toHaveValue("42");
+  await expect(p.locator("#mute")).toHaveAttribute("aria-pressed", "true");
+  await expect(p.locator("#scale")).toHaveValue("Fit");
+  await p.click("#play");
+  for (const id of ["fast", "back"]) {
+    const b = p.locator("#" + id);
+    await b.hover();
+    await p.mouse.down();
+    await expect(b).toHaveAttribute("aria-pressed", "true");
+    await p.mouse.move(1, 1);
+    await p.mouse.up();
+    await expect(b).toHaveAttribute("aria-pressed", "false");
+    await b.focus();
+    await p.keyboard.down("Space");
+    await expect(b).toHaveAttribute("aria-pressed", "true");
+    await p.keyboard.up("Space");
+    await expect(b).toHaveAttribute("aria-pressed", "false");
+  }
+  await p.selectOption("#speed", "2");
+  await p.click("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await p.reload();
+  await expect(p.locator("#play")).toBeEnabled();
+  await expect(p.locator("#speed")).toHaveValue("2");
+});
+
+test("first gamepad shoulders, rewind priority and release", async ({
+  page: p,
+}) => {
+  await ready(p);
+  await open(p);
+  await p.evaluate(async () => {
+    const { Sound } = await import("./machine.js");
+    const play = Sound.prototype.play;
+    Sound.prototype.play = function (pcm, speed, reverse) {
+      window.rate = reverse ? -1 : speed;
+      play.call(this, pcm, speed, reverse);
+    };
+    navigator.getGamepads = () => [
+      {
+        connected: true,
+        mapping: "standard",
+        axes: [],
+        buttons: Array.from({ length: 6 }, (_, i) => ({
+          pressed: window.shoulders.includes(i),
+        })),
+      },
+    ];
+    window.shoulders = [5];
+  });
+  const rate = () => p.evaluate(() => window.rate);
+  await expect.poll(rate).toBe(2);
+  await expect(p.locator("#fast")).toHaveAttribute("aria-pressed", "true");
+  await p.evaluate(() => (window.shoulders = [4, 5]));
+  await expect.poll(rate).toBe(-1);
+  await expect(p.locator("#back")).toHaveAttribute("aria-pressed", "true");
+  await p.evaluate(() => (window.shoulders = [5]));
+  await expect.poll(rate).toBe(2);
+  await p.evaluate(() => (window.shoulders = []));
+  await expect.poll(rate).toBe(1);
+  await expect(p.locator(".pressed")).toHaveCount(0);
+});
+
+async function panelFits(p, selector) {
+  const panel = p.locator(selector);
+  await expect(panel).toBeInViewport({ ratio: 0.99 });
+  expect(await panel.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(
+    true,
+  );
+}
+
+test("tabbing out of compact Help reveals the focused control and preserves paused progress", async ({
+  page: p,
+}) => {
+  await p.setViewportSize({ width: 320, height: 568 });
+  await ready(p);
+  await open(p);
+  await p.click("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  const checkpoint = () =>
+    p.evaluate(async () => {
+      const { Store } = await import("./storage.js");
+      const db = new Store();
+      await db.open();
+      const { token } = await db.get("auto");
+      db.db.close();
+      return token;
+    });
+  const token = await checkpoint();
+  const paused = await picture(p);
+  const guide = p.locator("#guide");
+  async function checkFocus(selector) {
+    const target = p.locator(selector);
+    await expect(target).toBeFocused();
+    await expect(target).toBeInViewport({ ratio: 0.99 });
+    await expect(target).toHaveCSS("outline-style", "solid");
+  }
+  for (const [width, height] of [
+    [320, 568],
+    [568, 320],
+  ]) {
+    await p.setViewportSize({ width, height });
+    await p.focus("#help");
+    await p.keyboard.press("Enter");
+    await checkFocus("#guide");
+    await p.keyboard.press("Tab");
+    await checkFocus("#guide button");
+    await p.keyboard.press("Tab");
+    await expect(guide).toBeHidden();
+    await checkFocus("header a");
+    for (const target of ["canvas", "#profiles", "#open", "#play", "#reset"]) {
+      await p.keyboard.press("Tab");
+      await checkFocus(target);
+    }
+
+    await p.focus("#help");
+    await p.keyboard.press("Enter");
+    await checkFocus("#guide");
+    await p.keyboard.press("Shift+Tab");
+    await expect(guide).toBeHidden();
+    await checkFocus("#help");
+
+    await p.keyboard.press("Enter");
+    await p.keyboard.press("Tab");
+    await checkFocus("#guide button");
+    await p.keyboard.press("Enter");
+    await expect(guide).toBeHidden();
+    await checkFocus("#help");
+    await expect(p.locator("#play")).toHaveText("Play");
+    expect(await picture(p)).toBe(paused);
+    expect(await checkpoint()).toBe(token);
+  }
+});
+
+test("Help and game picker keyboard, light dismissal, long duplicate names and retained states", async ({
+  page: p,
+}) => {
+  await ready(p);
+  const longName = "Star-Trail-".repeat(15) + ".gb";
+  await p.keyboard.press("Tab");
+  await expect(p.locator("#settings")).toBeFocused();
+  expect(
+    await p
+      .locator("#settings")
+      .evaluate((e) => getComputedStyle(e).outlineStyle),
+  ).toBe("solid");
+  await p.keyboard.press("Tab");
+  await p.keyboard.press("Enter");
+  await expect(p.locator("#guide")).toBeFocused();
+  await expect(p.locator("#guide dl")).toContainText("Enter");
+  await p.keyboard.press("Escape");
+  await expect(p.locator("#help")).toBeFocused();
+  await p.click("#open");
+  await expect(p.locator("#items h3")).toHaveCount(0);
+  await expect(p.locator(".local")).toBeFocused();
+  await capture(p, "empty-library");
+  await p.mouse.click(4, 4);
+  await expect(p.locator("#picker")).toBeHidden();
+  await expect(p.locator("#open")).toBeFocused();
+  for (const id of ["color", "dmg"]) {
+    await p.click("#open");
+    await file(p, "Open local game…", fixture(id), longName);
+    await expect(p.locator("#picker")).toBeHidden();
+  }
+  await p.click("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await expect(p.locator("#name")).toHaveAttribute("title", longName);
+  for (const [width, height] of [
+    [1280, 800],
+    [390, 844],
+    [568, 320],
+    [500, 320],
+  ]) {
+    await p.setViewportSize({ width, height });
+    await geometry(p, width, height, false);
+    await p.locator("canvas").focus();
+    await p.keyboard.down("f");
+    await p.click("#help");
+    await expect(p.locator("#guide")).toBeFocused();
+    await expect(p.locator(".pressed")).toHaveCount(0);
+    await p.keyboard.up("f");
+    await panelFits(p, "#guide");
+    await capture(p, "help-" + width);
+    await p.keyboard.press("End");
+    await p.keyboard.press("Escape");
+    await expect(p.locator("#help")).toBeFocused();
+    await p.click("#open");
+    await panelFits(p, "#picker");
+    await expect(p.locator(".local")).toBeInViewport();
+    await expect(p.locator("#items small")).toHaveText(
+      ["color", "dmg"].map((id) =>
+        createHash("sha256").update(fixture(id)).digest("hex").slice(0, 8),
+      ),
+    );
+    await capture(p, "long-library-" + width);
+    await p.keyboard.press("Escape");
+    await expect(p.locator("#open")).toBeFocused();
+  }
+  await p.click("#open");
+  p.once("dialog", (d) => d.dismiss());
+  await p.getByText("Remove", { exact: true }).last().click();
+  await expect(p.locator("#items .line")).toHaveCount(2);
+  p.once("dialog", (d) => d.accept());
+  await p.getByText("Remove", { exact: true }).last().click();
+  await expect(p.locator("#items .line")).toHaveCount(1);
+  await file(p, "Open local game…", fixture("dmg"), longName);
+  await expect(p.locator("#picker")).toBeHidden();
+  await p.click("#states");
+  await expect(p.locator("#items .chosen img")).toHaveCount(1);
+});
+
+test("long save history, selected profile, removal guard and dialog focus", async ({
+  page: p,
+}) => {
+  await ready(p);
+  await open(p);
+  for (let i = 0; i < 9; i++) {
+    await p.click("#states");
+    await p.locator("#items").getByText("New state", { exact: true }).click();
+    await expect(p.locator("#load")).toBeDisabled();
+    await p.click("#save");
+    await expect(p.locator("#load")).toBeEnabled();
+  }
+  for (const [width, height] of [
+    [1280, 800],
+    [320, 568],
+    [568, 320],
+  ]) {
+    await p.setViewportSize({ width, height });
+    await p.click("#states");
+    await panelFits(p, "#picker");
+    await expect(p.locator("#items img")).toHaveCount(9);
+    await expect(p.locator("#items [aria-pressed=true]")).toHaveText(/\d/);
+    await capture(p, "history-" + width);
+    await p.locator("#items img").last().scrollIntoViewIfNeeded();
+    await expect(p.locator("#items img").last()).toBeInViewport();
+    await p.keyboard.press("Escape");
+    await expect(p.locator("#states")).toBeFocused();
+  }
+  await p.click("#profiles");
+  await p.getByText("Duplicate current").click();
+  await expect(p.locator("#profile")).toHaveText("Save 2");
+  for (const [width, height] of [
+    [1280, 800],
+    [320, 568],
+    [568, 320],
+  ]) {
+    await p.setViewportSize({ width, height });
+    await p.click("#profiles");
+    await panelFits(p, "#picker");
+    await expect(p.locator("#items [aria-pressed=true]")).toHaveText("Save 2");
+    await expect(p.getByText("Remove", { exact: true })).toBeDisabled();
+    await capture(p, "profiles-" + width);
+    await p.click("#close");
+    await expect(p.locator("#profiles")).toBeFocused();
+  }
+});
+
+// Version 1 records as written by df56469. Produce payloads with the unchanged
+// machine ABI so CI needs neither historical checkouts nor checked-in game data.
+test("v1 library, native save, manual state and independent paused resume", async ({
+  page: p,
+}) => {
+  await ready(p);
+  const profileName = "Save " + "1234567890".repeat(8);
+  const { saved, preview } = await p.evaluate(
+    async ({ base64, profileName }) => {
+      const { identify } = await import("./storage.js");
+      const { machine } = await import("./machine.js");
+      const core = await machine();
+      const rom = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const hash = await identify(rom);
+      core.stage(rom, 1);
+      core.commit();
+      for (let i = 0; i < 16; i++) core.frame(0);
+      const state = core.snapshot();
+      const screen = document.createElement("canvas");
+      screen.width = 160;
+      screen.height = 144;
+      screen
+        .getContext("2d")
+        .putImageData(
+          new ImageData(new Uint8ClampedArray(core.video(2).buffer), 160, 144),
+          0,
+          0,
+        );
+      const preview = screen.toDataURL();
+      for (let i = 0; i < 15; i++) core.frame(1);
+      const time = Math.floor(Date.now() / 1000);
+      const saved = core.save(time);
+      const profile = crypto.randomUUID(),
+        target = crypto.randomUUID();
+      const last = {
+        hash,
+        play: false,
+        profile,
+        model: 1,
+        time,
+        token: crypto.randomUUID(),
+      };
+      const meta = {
+        rev: 12,
+        last,
+        library: { [hash]: { name: "original.gb" } },
+        games: {
+          [hash]: {
+            model: 1,
+            boots: {},
+            selected: profile,
+            next: 2,
+            profiles: [
+              {
+                id: profile,
+                name: profileName,
+                saved: true,
+                target,
+                states: [
+                  { id: target, label: "12/10/2026, 9:20 AM", image: preview },
+                ],
+              },
+            ],
+          },
+        },
+        settings: {
+          speed: 3,
+          muted: true,
+          volume: 70,
+          scale: "2",
+          filter: "Pixel",
+          palette: "Green",
+          border: false,
+        },
+      };
+      const db = await new Promise((resolve, reject) => {
+        const r = indexedDB.open("gb-rust:/gb-rust/", 1);
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("records", "readwrite"),
+          s = tx.objectStore("records");
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+        s.put(meta, "meta");
+        s.put(rom, "rom/" + hash);
+        s.put(saved, "native/" + hash + "/" + profile);
+        s.put(state, "state/" + target);
+        s.put({ ...last, bytes: core.snapshot() }, "auto");
+      });
+      db.close();
+      return { saved: [...saved], preview };
+    },
+    { base64: fixture("dmg").toString("base64"), profileName },
+  );
+  await p.reload();
+  await expect(p.locator("#status")).toHaveText("Resumed original.gb");
+  await expect(p.locator("#profile")).toHaveText(profileName);
+  await expect(p.locator("#play")).toHaveText("Play");
+  await expect(p.locator("#filter")).toHaveValue("Pixel");
+  await expect(p.locator("#speed")).toHaveValue("3");
+  await expect(p.locator("#volume")).toHaveValue("70");
+  await expect(p.locator("#scale")).toHaveValue("2");
+  expect(await data(p)).toEqual(Buffer.from(saved));
+  expect(await picture(p)).not.toBe(preview);
+  await p.setViewportSize({ width: 500, height: 320 });
+  await geometry(p, 500, 320, false);
+  await p.click("#full");
+  await p.click("#profiles");
+  await panelFits(p, "#picker");
+  await p.keyboard.press("Escape");
+  await p.click("#states");
+  await expect(p.locator("#items .chosen img")).toHaveAttribute("src", preview);
+  await p.click("#close");
+  await p.click("#full");
+  await expect(p.locator("#target")).toHaveText("12/10/2026, 9:20 AM");
+  expect(await data(p)).toEqual(Buffer.from(saved));
+  await p.click("#load");
+  await expect(p.locator("#status")).toHaveText("State loaded");
+  expect(await picture(p)).toBe(preview);
+});
+
+test("native fullscreen across sizes, dialogs, quota recovery, Escape and normal scale", async ({
+  page: p,
+}) => {
+  await ready(p);
+  await open(p);
+  await p.selectOption("#scale", "2");
+  await p.click("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await p.evaluate(simulateQuotaFailure);
+  for (const [width, height] of [
+    [1280, 800],
+    [390, 844],
+    [320, 568],
+    [568, 320],
+  ]) {
+    await p.setViewportSize({ width, height });
+    const before = await p.locator("canvas").boundingBox();
+    await p.click("#full");
+    await expect
+      .poll(() => p.evaluate(() => !!document.fullscreenElement))
+      .toBe(true);
+    await geometry(p, width, height, true);
+    await expect(p.locator("#full")).toHaveAccessibleName("Exit fullscreen");
+    for (const id of ["profiles", "states", "settings"]) {
+      await p.click("#" + id);
+      await panelFits(p, "#picker");
+      await p.keyboard.press("Escape");
+      await expect(p.locator("#" + id)).toBeFocused();
+      expect(await p.evaluate(() => !!document.fullscreenElement)).toBe(true);
+    }
+    await p.evaluate(() => (window.fail = true));
+    await p.click("#save");
+    await expect(p.locator("#notice")).toHaveAttribute("role", "status");
+    await expect(p.locator("#status")).toContainText("Quota");
+    await expect(p.locator("#retry")).toBeInViewport({ ratio: 1 });
+    await capture(p, "native-warning-" + width);
+    await p.evaluate(() => (window.fail = false));
+    await p.click("#retry");
+    await expect(p.locator("#retry")).toBeHidden();
+    await p.keyboard.press("Escape");
+    await expect
+      .poll(() => p.evaluate(() => !!document.fullscreenElement))
+      .toBe(false);
+    await expect(p.locator("#full")).toHaveAccessibleName("Fullscreen");
+    expect(await p.locator("canvas").boundingBox()).toEqual(before);
+    await expect(p.locator("#scale")).toHaveValue("2");
+  }
+});
+
+test.describe("coarse pointer", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("rotate, touch in both orientations, safe edges and CSS fullscreen", async ({
+    page: p,
+  }) => {
+    await p.addInitScript(
+      () => (Element.prototype.requestFullscreen = undefined),
+    );
+    await ready(p);
+    expect(await p.evaluate(() => matchMedia("(pointer:coarse)").matches)).toBe(
+      true,
+    );
+    for (const [width, height] of views.slice(2)) {
+      await p.setViewportSize({ width, height });
+      await geometry(p, width, height, false);
+    }
+    await open(p, "super");
+    const cdp = await p.context().newCDPSession(p);
+    for (const [width, height] of [
+      [390, 844],
+      [844, 390],
+      [568, 320],
+      [320, 568],
+    ]) {
+      await p.setViewportSize({ width, height });
+      await geometry(p, width, height, false);
+      await p.click("#full");
+      await geometry(p, width, height, true);
+      await capture(p, "touch-" + width);
+      for (const keys of [
+        [1, 16, 32],
+        [64, 128],
+      ]) {
+        const points = [];
+        for (const key of keys) {
+          const b = await p.locator('[data-key="' + key + '"]').boundingBox();
+          points.push({ id: key, x: b.x + b.width / 2, y: b.y + b.height / 2 });
+        }
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: points,
+        });
+        if (keys[0] === 1) {
+          points[0].y += 44;
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: points,
+          });
+          await expect(p.locator('[data-key="8"]')).toHaveClass(/pressed/);
+        }
+        await expect(p.locator(".pressed")).toHaveCount(keys[0] === 1 ? 4 : 2);
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+        await expect(p.locator(".pressed")).toHaveCount(0);
+      }
+      await p.keyboard.press("Escape");
+      await expect(p.locator("#library")).toBeVisible();
+    }
+    await p.setViewportSize({ width: 844, height: 390 });
+    await p.evaluate(() => {
+      const root = document.documentElement.style;
+      root.setProperty("--edge", "44px");
+      root.setProperty("--bottom", "20px");
+    });
+    await geometry(p, 844, 390, false);
+    await p.click("#full");
+    await geometry(p, 844, 390, true);
+    expect(
+      (await p.locator("#directions").boundingBox()).x,
+    ).toBeGreaterThanOrEqual(44);
+    await p.click("#states");
+    await panelFits(p, "#picker");
+    const chooser = p.waitForEvent("filechooser");
+    await p.getByText("Import state…").click();
+    await (await chooser).setFiles([]);
+    await p.click("#close");
+    await p.click("#full");
+  });
+});
+
+test("running game survives invalid files, Settings reports hardware and storage outcomes", async ({
+  page: p,
+}) => {
+  await ready(p);
+  await p.click("#settings");
+  await expect(p.locator("#model")).toBeDisabled();
+  await expect(p.locator("#bootInfo")).toContainText("Open a game");
+  await p.click("#close");
+  await open(p, "color");
+  await p.click("#open");
+  await file(p, "Open local game…", Buffer.alloc(2));
+  await expect(p.getByRole("alert")).toContainText("header");
+  await p.keyboard.press("Escape");
+  await expect(p.locator("#play")).toHaveText("Pause");
+  await p.click("#settings");
+  await expect(p.locator("#bootInfo")).toHaveText("CGB · Bootless");
+  await expect(p.locator("#model option")).toHaveText([
+    "Auto",
+    "DMG",
+    "CGB",
+    "SGB",
+    "SGB2",
+    "AGB",
+  ]);
+  await expect(p.locator("#model option:disabled")).toHaveText([
+    "DMG",
+    "SGB",
+    "SGB2",
+  ]);
+  await capture(p, "settings");
+  await file(p, "Choose boot ROM…", Buffer.alloc(12), "short.bin");
+  await expect(p.getByRole("alert")).toContainText("Boot ROM");
+  await p.click("#close");
+  await expect(p.locator("#play")).toHaveText("Pause");
+  await p.setViewportSize({ width: 320, height: 568 });
+  await p.click("#settings");
+  await panelFits(p, "#picker");
+  await capture(p, "settings-mobile");
+  for (const outcome of [false, true]) {
+    await p.evaluate((value) => {
+      navigator.storage.persist = async () => value;
+    }, outcome);
+    await p.click("#persist");
+    await expect(p.locator("#storageInfo")).toContainText(
+      outcome ? "storage granted" : "Not granted",
+    );
+  }
+});
+
+test("rejected native request falls back, releases holds and keeps long failures scrollable", async ({
+  page: p,
+}) => {
+  await p.setViewportSize({ width: 568, height: 320 });
+  await ready(p);
+  await open(p);
+  await p.evaluate(() => {
+    Element.prototype.requestFullscreen = async () => {
+      throw Error("Unsupported");
+    };
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      IDBObjectStore.prototype.put = put;
+      throw new DOMException(
+        "Storage unavailable. ".repeat(30) + "Check backups.",
+        "QuotaExceededError",
+      );
+    };
+  });
+  await p.click("#save");
+  await expect(p.locator("#retry")).toBeVisible();
+  for (const full of [false, true]) {
+    if (full) await p.click("#full");
+    await geometry(p, 568, 320, full);
+    const status = p.locator("#status");
+    await expect(status).toContainText("Check backups.");
+    await status.focus();
+    await p.keyboard.press("End");
+    await expect
+      .poll(() => status.evaluate((e) => e.scrollTop))
+      .toBeGreaterThan(0);
+  }
+  await p.click("#retry");
+  await expect(p.locator("#retry")).toBeHidden();
+  await expect(p.locator("#load")).toBeDisabled();
+  await p.locator("canvas").focus();
+  await p.keyboard.down("f");
+  await expect(p.locator("#fast")).toHaveAttribute("aria-pressed", "true");
+  await p.keyboard.press("Escape");
+  await expect(p.locator("#fast")).toHaveAttribute("aria-pressed", "false");
+  await p.keyboard.up("f");
+  await expect(p.locator("#open")).toBeVisible();
+});
