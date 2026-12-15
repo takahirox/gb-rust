@@ -42,6 +42,12 @@ export function controls(enabled) {
     set("", 0);
   }
   addEventListener("keydown", (e) => {
+    if (e.code === "Tab" && e.shiftKey) {
+      // Shift may already be holding Select when keyboard navigation starts.
+      set("ShiftLeft", 0);
+      set("ShiftRight", 0);
+      return;
+    }
     if (
       !enabled() ||
       e.metaKey ||
