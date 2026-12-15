@@ -136,7 +136,9 @@ impl Machine {
                 0 => {
                     let old = self.joy();
                     self.io[0] = v & 48;
-                    if let Some(s) = &mut self.adapter {
+                    if let Some(s) = &mut self.adapter
+                        && self.cart.supports_sgb()
+                    {
                         s.pulse(v & 48)
                     }
                     self.input_edge(old)

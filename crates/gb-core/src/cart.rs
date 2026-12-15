@@ -88,9 +88,10 @@ impl Cart {
                     && header(&rom[0x40000..])
                     && rom[0x104..0x134] == rom[0x40104..0x40134] =>
             {
-                (Multi, 5, 32768)
+                (Multi, 5, 8192)
             }
-            1..=3 => (One, 6, 32768),
+            // Large MBC1 boards use the RAM bank lines for ROM addressing.
+            1..=3 => (One, 6, if size >= 5 { 8192 } else { 32768 }),
             5 | 6 => (Two, 3, 0),
             15..=19 if ram > 32768 || size > 6 => (Thirty, 7, 65536),
             15..=19 => (Three, 6, 32768),
@@ -126,6 +127,9 @@ impl Cart {
             ir_out: false,
             tilt: tilt::Tilt::default(),
         })
+    }
+    pub fn supports_sgb(&self) -> bool {
+        self.rom[0x146] == 3 && self.rom[0x14b] == 0x33
     }
     pub fn compatible(&self, other: &Self) -> bool {
         self.hash == other.hash

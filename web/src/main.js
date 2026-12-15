@@ -43,8 +43,11 @@ const sessionTime = () => away ?? now();
 const game = (meta = db.meta) => meta.games[active.hash];
 const profile = (g) => g.profiles.find((p) => p.id === g.selected);
 const key = (hash, g) => "native/" + hash + "/" + g.selected;
-const modelOf = (rom, choice) =>
-  choice || (rom[323] & 128 ? 2 : rom[326] === 3 ? 3 : 1);
+function modelOf(rom, choice) {
+  if (choice) return choice;
+  if (rom[0x143] & 128) return 2;
+  return rom[0x146] === 3 && rom[0x14b] === 0x33 ? 3 : 1;
+}
 const isSgb = (m) => m === 3 || m === 4;
 const mode = (info) =>
   (settings.border && isSgb(info[0]) ? 1 : 0) |
@@ -162,7 +165,8 @@ async function flush(play = playing) {
 }
 function sync() {
   const g = active && game(),
-    p = g && profile(g);
+    p = g && profile(g),
+    target = p?.states.find((s) => s.id === p.target);
   for (const id of [
     "play",
     "reset",
@@ -175,15 +179,14 @@ function sync() {
   ])
     $(id).disabled = !active;
   for (const b of document.querySelectorAll("[data-key]")) b.disabled = !active;
-  $("load").disabled = !p?.target;
+  $("load").disabled = !target;
   $("play").textContent = playing ? "Pause" : "Play";
   $("open").disabled = !db.meta || !core;
   $("open").textContent = active ? "Change game" : "Open game";
   $("name").textContent = active?.name || "";
   $("current").hidden = !active;
   $("profile").textContent = p?.name || "Save 1";
-  $("target").textContent =
-    p?.states.find((s) => s.id === p.target)?.label || "New state";
+  $("target").textContent = target?.label || "New state";
   $("prompt").hidden = !!active;
   $("picture").hidden = !active;
   $("fast").textContent = settings.speed + "×";
@@ -468,8 +471,12 @@ function profiles() {
 }
 $("profiles").onclick = profiles;
 async function setTarget(id) {
-  const m = structuredClone(db.meta);
-  profile(game(m)).target = id;
+  const m = structuredClone(db.meta),
+    p = profile(game(m));
+  // A queued click can outlive the entry even if the selection never changed.
+  if (id !== null && !p.states.some((s) => s.id === id))
+    throw Error("State removed. Check selection and retry.");
+  p.target = id;
   await write(m);
   picker.close();
 }

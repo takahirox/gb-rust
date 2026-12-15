@@ -247,10 +247,11 @@ impl Adapter {
         if self.pending.is_some() {
             self.capture(x, y, shade)
         }
-        match self.mask {
-            1 => None,
-            2 => Some(0),
-            3 => Some(self.pal[0][0]),
+        match (self.mask, shade) {
+            (1, _) => None,
+            (2, _) => Some(0),
+            // Color zero is transparent in every game and border palette.
+            (3, _) | (_, 0) => Some(self.pal[0][0]),
             _ => Some(self.pal[self.attrs[y / 8 * 20 + x / 8] as usize][shade as usize]),
         }
     }

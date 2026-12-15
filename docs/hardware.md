@@ -62,12 +62,15 @@ program is functional firmware for a particular revision.
   noise LFSR, envelopes and lengths. NR50/51 route and scale 48 kHz signed
   stereo PCM. DMG wave RAM access and model-specific register behavior differ.
   The mixer omits analog filtering, speaker and enclosure effects.
-- [SGB](../crates/gb-core/src/sgb.rs) decodes JOYP packets, PAL01/23/03/12,
+- [SGB](../crates/gb-core/src/sgb.rs) and SGB2 accept commands only when
+  the [cartridge header](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/The_Cartridge_Header.md)
+  contains $03 at $0146 and $33 at $014B. The adapter decodes JOYP packets, PAL01/23/03/12,
   ATTR_BLK/LIN/DIV/CHR, PAL_SET/TRN, ATTR_SET/TRN, CHR_TRN, PCT_TRN,
   MASK_EN and MLT_REQ. Transfers reconstruct 256 visible tiles from the LCD
   shade signal before masking. This takes one scan instead of reproducing
   the adapter's multi-frame readout. A 32×28 tile map surrounds the 160×144
-  image at (48,40). Freeze, black and backdrop masks affect the game.
+  image at (48,40). Game and border palettes [share one backdrop](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/SGB_Color_Palettes.md)
+  for color zero. Freeze, black and backdrop masks affect the game.
   Unimplemented commands include SNES sound, code execution, object transfers
   and system menu functions. No SNES CPU, PAL adapter or timing-exact packet
   rejection is emulated.
@@ -84,8 +87,8 @@ and [component tests](../crates/gb-core/src/tests.rs) for direct evidence.
 | Header / family | Result | Behavior and evidence |
 | --- | --- | --- |
 | 00, 08–09 ROM | PASS | Fixed 32 KiB, up to 8 KiB RAM. Plain and Super fixtures |
-| 01–03 MBC1 | PASS | 2 MiB ROM, 32 KiB RAM, mode-dependent lower window. Bank and Mooneye tests |
-| MBC1M | PASS | 1 MiB multicart detected by repeated header and matching logo area at $40000, four-bit sub-bank. Multi fixture and Mooneye |
+| 01–03 MBC1 | PASS | [Up to 32 KiB RAM with ROMs through 512 KiB, up to 8 KiB RAM with 1 or 2 MiB ROMs](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/MBC1.md). Mode-dependent lower window. Bank and Mooneye tests |
+| MBC1M | PASS | 1 MiB multicart with up to 8 KiB RAM detected by repeated header and matching logo area at $40000, four-bit sub-bank. Multi fixture and Mooneye |
 | 05–06 MBC2 | PASS | Address bit 8 gating, 256 KiB ROM, mirrored 512 nibbles. Two diagnostic |
 | 0F–13 MBC3 | PASS | 2 MiB ROM, 32 KiB RAM, clock for 0F/10. Latch, halt, elapsed time and sticky 512-day overflow tests |
 | MBC30 | PASS | Extended MBC3 layout selected above 2 MiB ROM or 32 KiB RAM. Up to 4 MiB and 64 KiB. Bank tests and MBC30 fixture |
