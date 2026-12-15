@@ -1,4 +1,12 @@
 use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaletteMode {
+    Monochrome,
+    Compatibility,
+    Native,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Ppu {
     pub vram: Vec<u8>,
@@ -64,7 +72,12 @@ impl Ppu {
             .filter(move |s| lcd & 2 != 0 && y.wrapping_sub(s[0] as usize) < h)
             .take(10)
     }
-    fn render(&mut self, io: &[u8], color: bool, mut adapter: Option<&mut sgb::Adapter>) {
+    fn palette_color(&self, object: bool, palette: u8, index: u8) -> u16 {
+        let i = (object as usize) * 64 + palette as usize * 8 + 2 * index as usize;
+        u16::from_le_bytes([self.palette[i], self.palette[i + 1]])
+    }
+    fn render(&mut self, io: &[u8], palettes: PaletteMode, mut adapter: Option<&mut sgb::Adapter>) {
+        let color = palettes == PaletteMode::Native;
         let y = self.line as usize;
         let lcd = io[64];
         let bg = color || lcd & 1 != 0;
@@ -131,16 +144,19 @@ impl Ppu {
                 _ => (c, attr, false),
             };
             let pixel = if color {
-                let i = (sp as usize) * 64 + (p as usize & 7) * 8 + 2 * n as usize;
-                Some(u16::from_le_bytes([self.palette[i], self.palette[i + 1]]))
+                Some(self.palette_color(sp, p & 7, n))
             } else {
+                let palette = if sp { (p >> 4) & 1 } else { 0 };
                 let shade = if !sp && !bg {
                     0
                 } else {
-                    io[if sp { 72 + ((p >> 4) & 1) as usize } else { 71 }] >> (2 * n) & 3
+                    io[if sp { 72 + palette as usize } else { 71 }] >> (2 * n) & 3
                 };
                 match adapter.as_deref_mut() {
                     Some(s) => s.pixel(x, y, shade),
+                    None if palettes == PaletteMode::Compatibility => {
+                        Some(self.palette_color(sp, palette, shade))
+                    }
                     None => Some(shade as u16),
                 }
             };
@@ -187,7 +203,7 @@ impl Ppu {
         &mut self,
         io: &mut [u8],
         dots: u16,
-        color: bool,
+        palettes: PaletteMode,
         advanced: bool,
         adapter: Option<&mut sgb::Adapter>,
     ) -> bool {
@@ -236,7 +252,7 @@ impl Ppu {
             }
             self.end += (fetch + penalties.iter().sum::<u16>()) & !3;
         } else if self.mode == 3 && self.dot >= self.end && self.line < 144 {
-            self.render(io, color, adapter);
+            self.render(io, palettes, adapter);
             self.mode = 0;
             hblank = true
         } else {
@@ -247,20 +263,35 @@ impl Ppu {
     }
 }
 impl Machine {
+    pub(crate) fn palette_mode(&self) -> PaletteMode {
+        if self.color() {
+            PaletteMode::Native
+        } else if self.model.advanced() && !self.boot.is_empty() {
+            // After FF50, DMG registers index the palettes left by the firmware.
+            PaletteMode::Compatibility
+        } else {
+            PaletteMode::Monochrome
+        }
+    }
     pub fn video(&self, border: bool, green: bool) -> Vec<u8> {
-        let bordered = border && self.adapter.is_some();
-        let (w, h) = if bordered { (256, 224) } else { (160, 144) };
+        let border = self.adapter.as_ref().filter(|_| border);
+        let rgb = self.adapter.is_some() || self.palette_mode() != PaletteMode::Monochrome;
+        let (w, h) = if border.is_some() {
+            (256, 224)
+        } else {
+            (160, 144)
+        };
         let mut result = Vec::with_capacity(w * h * 4);
         for y in 0..h {
             for x in 0..w {
-                let v = if !bordered {
-                    self.ppu.pixels[y * 160 + x]
-                } else if (48..208).contains(&x) && (40..184).contains(&y) {
-                    self.ppu.pixels[(y - 40) * 160 + x - 48]
+                let v = if let Some(s) = border {
+                    let game = ((48..208).contains(&x) && (40..184).contains(&y))
+                        .then(|| self.ppu.pixels[(y - 40) * 160 + x - 48]);
+                    s.composite(x, y, game)
                 } else {
-                    self.adapter.as_ref().unwrap().border(x, y)
+                    self.ppu.pixels[y * 160 + x]
                 };
-                if self.adapter.is_some() || self.color() {
+                if rgb {
                     for shift in [0, 5, 10] {
                         let c = ((v >> shift) & 31) as u8;
                         result.push(c << 3 | c >> 2)

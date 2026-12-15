@@ -73,6 +73,9 @@ function game(name, color, sgb, type, ram, size = 0) {
     }
     transfer(19);
     for (let i = 0; i < 16; i++) ld(0x8000 + i, 0);
+    // Keep patterned tile 0 outside the game and use transparent tile 1 inside.
+    for (let y = 5; y < 23; y++)
+      for (let x = 6; x < 26; x++) ld(0x8000 + 2 * (y * 32 + x), 1);
     ld(0x8802, 0x0c);
     ld(0x8803, 0x31);
     ld(0x8806, 0xf3);
