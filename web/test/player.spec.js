@@ -799,10 +799,7 @@ test("sliding multi-touch, controller, disconnect, blur and hidden tab", async (
   await p.waitForTimeout(180);
   expect((await data(p)).subarray(0, 2)).toEqual(b.subarray(0, 2));
 });
-test("mute and volume preserve speed and rewind until key release", async ({
-  page: p,
-}) => {
-  await ready(p);
+async function observePlayback(p) {
   await p.evaluate(async () => {
     const { History, Sound } = await import("./machine.js");
     const record = History.prototype.record;
@@ -823,8 +820,53 @@ test("mute and volume preserve speed and rewind until key release", async ({
       play.call(this, pcm, speed, reverse);
     };
   });
+  return () => p.evaluate(() => window.playback);
+}
+
+test("multiplier changes preserve held speed and rewind priority until keyup", async ({
+  page: p,
+}) => {
+  await ready(p);
+  const playback = await observePlayback(p);
   await open(p);
-  const playback = () => p.evaluate(() => window.playback);
+  await p.focus("#fast");
+  await p.keyboard.down("f");
+  await expect.poll(playback).toEqual([2, 1]);
+  await p.keyboard.press("Tab");
+  await expect(p.locator("#speed")).toBeFocused();
+  await p.keyboard.press("3");
+  await expect(p.locator("#speed")).toHaveValue("3");
+  await expect.poll(playback).toEqual([3, 1]);
+  await expect
+    .poll(() => p.evaluate(() => window.forward))
+    .toBeGreaterThan(120);
+
+  await p.focus("#fast");
+  await p.keyboard.down("r");
+  await expect.poll(playback).toEqual([-1, 1]);
+  const frames = await p.evaluate(() => window.forward);
+  await p.keyboard.press("Tab");
+  await expect(p.locator("#speed")).toBeFocused();
+  await p.keyboard.press("4");
+  await expect(p.locator("#speed")).toHaveValue("4");
+  const rewound = await p.evaluate(() => window.backward);
+  await expect
+    .poll(() => p.evaluate(() => window.backward))
+    .toBeGreaterThan(rewound);
+  expect(await p.evaluate(() => window.forward)).toBe(frames);
+  await p.keyboard.up("r");
+  await expect.poll(playback).toEqual([4, 1]);
+  await p.keyboard.up("f");
+  await expect.poll(playback).toEqual([1, 1]);
+  await expect(p.locator(".pressed")).toHaveCount(0);
+});
+
+test("mute and volume preserve speed and rewind until key release", async ({
+  page: p,
+}) => {
+  await ready(p);
+  const playback = await observePlayback(p);
+  await open(p);
   await p.keyboard.down("f");
   await expect.poll(playback).toEqual([2, 1]);
   await p.click("#mute");
@@ -995,6 +1037,30 @@ test("firmware identity and compact fullscreen save controls", async ({
   await expect(p.locator("dialog")).toBeHidden();
   await p.click("#load");
   await expect(p.locator("#status")).toHaveText("State loaded");
+});
+
+test("reverse tab navigation sends no gameplay input", async ({ page: p }) => {
+  await ready(p);
+  await open(p);
+  await p.evaluate(async () => {
+    const { History } = await import("./machine.js");
+    const record = History.prototype.record;
+    window.inputs = [];
+    History.prototype.record = function (core, pads) {
+      window.inputs.push(pads);
+      return record.call(this, core, pads);
+    };
+  });
+  for (const key of ["ShiftLeft", "ShiftRight"]) {
+    await p.focus("#states");
+    await p.keyboard.down(key);
+    await p.keyboard.press("Tab");
+    await expect(p.locator("#reset")).toBeFocused();
+    const count = await p.evaluate(() => window.inputs.length);
+    await p.waitForFunction((n) => window.inputs.length > n, count);
+    await p.keyboard.up(key);
+    expect(await p.evaluate(() => [...new Set(window.inputs)])).toEqual([0]);
+  }
 });
 
 test("four standard pads, keyboard mapping and shortcuts in dialogs", async ({
