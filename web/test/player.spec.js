@@ -292,7 +292,18 @@ test("library, cancel, invalid media and firmware, profiles, retained saves", as
   await (await chooser).setFiles([]);
   await file(p, "Open local game…", Buffer.from([1, 2]));
   await expect(p.locator("#error")).toContainText("header");
+  const oversized = Buffer.alloc(2 * 1024 * 1024);
+  oversized.set([3, 6, 3], 0x147); // MBC1, 2 MiB ROM, 32 KiB RAM
+  oversized[0x14d] = oversized
+    .subarray(0x134, 0x14d)
+    .reduce((a, b) => a - b - 1, 0);
+  const paused = await picture(p);
+  await file(p, "Open local game…", oversized, "oversized.gb");
+  await expect(p.locator("#error")).toContainText("ROM/RAM");
   await p.click("#close");
+  await expect(p.locator("#name")).toHaveText("star.gb");
+  await expect(p.locator("#play")).toHaveText("Play");
+  expect(await picture(p)).toBe(paused);
   await p.click("#settings");
   await file(p, "Choose boot ROM…", Buffer.alloc(12), "bad.bin");
   await expect(p.locator("#error")).toContainText("Boot ROM");
@@ -380,6 +391,56 @@ test("a queued Save cannot overwrite the next profile's selected state", async (
   await p.click("#states");
   await expect(p.locator("#items img")).toHaveCount(1);
   expect((await getFile(p, "Export")).equals(original)).toBe(true);
+});
+
+test("a queued selection cannot restore a deleted state target", async ({
+  page: p,
+}) => {
+  await ready(p);
+  await open(p);
+  await p.click("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await p.click("#states");
+  await p.getByText("New state", { exact: true }).click();
+  await expect(p.locator("#load")).toBeDisabled();
+  await p.click("#states");
+  await p.evaluate(async () => {
+    const { Store } = await import("./storage.js");
+    const write = Store.prototype.write;
+    Store.prototype.write = async function (meta, changes) {
+      if (
+        changes.some(
+          ([key, value]) => key.startsWith("state/") && value === null,
+        )
+      ) {
+        Store.prototype.write = write;
+        await new Promise((resolve) => (window.finishRemoval = resolve));
+      }
+      return write.call(this, meta, changes);
+    };
+  });
+  p.once("dialog", (d) => d.accept());
+  await p.getByText("Remove", { exact: true }).click();
+  await p.waitForFunction(() => !!window.finishRemoval);
+  await p.locator("#items img").click();
+  await p.evaluate(() => window.finishRemoval());
+  await expect(p.locator("#items img")).toHaveCount(0);
+  await expect(p.locator("#error")).toContainText("Check selection and retry");
+  await p.click("#close");
+  await expect(p.locator("#target")).toHaveText("New state");
+  await expect(p.locator("#load")).toBeDisabled();
+  await p.reload();
+  await expect(p.locator("#play")).toBeEnabled();
+  await expect(p.locator("#target")).toHaveText("New state");
+  await expect(p.locator("#load")).toBeDisabled();
+  const saved = await p.evaluate(async () => {
+    const { Store } = await import("./storage.js");
+    const db = new Store();
+    await db.open();
+    const g = db.meta.games[db.meta.last.hash];
+    return g.profiles.find((profile) => profile.id === g.selected);
+  });
+  expect(saved).toMatchObject({ target: null, states: [] });
 });
 
 test("manual states, overwrite, export, import, validation and separate resume", async ({

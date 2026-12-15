@@ -8,10 +8,13 @@ fn rom(size: u8, kind: u8, ram: u8, cgb: u8) -> Vec<u8> {
     }
     bytes[323] = cgb;
     bytes[327..330].copy_from_slice(&[kind, size, ram]);
+    checksum(&mut bytes);
+    bytes
+}
+fn checksum(bytes: &mut [u8]) {
     bytes[333] = bytes[308..333]
         .iter()
         .fold(0u8, |a, v| a.wrapping_sub(*v).wrapping_sub(1));
-    bytes
 }
 fn machine() -> Machine {
     Machine::new(rom(0, 0, 0, 0), Model::Dmg, vec![]).unwrap()
@@ -301,7 +304,7 @@ fn audio_channels_and_lcd() {
 #[test]
 fn mapper_boundaries_and_rumble() {
     for (t, size, ram, bank, sel) in [
-        (3, 6, 3, 31, 3),
+        (3, 4, 3, 31, 3),
         (6, 3, 0, 15, 0),
         (16, 7, 5, 255, 7),
         (27, 8, 4, 511, 15),
@@ -332,7 +335,22 @@ fn mapper_boundaries_and_rumble() {
         c.write(0, if t == 255 { 14 } else { 0 });
         assert_eq!(c.read(0xa000), if t == 255 { 192 } else { 255 })
     }
-    let mut r = rom(5, 3, 3, 0);
+    for size in [5, 6] {
+        assert!(Cart::new(rom(size, 3, 3, 0)).is_err());
+        let mut large = Cart::new(rom(size, 3, 2, 0)).unwrap();
+        large.write(0, 10);
+        large.write(0x2000, 31);
+        large.write(0x6000, 1);
+        large.write(0xa000, 7);
+        large.write(0x4000, 3);
+        assert_eq!(large.read(0x4000), (2 << size) - 1);
+        assert_eq!(large.read(0xa000), 7);
+        assert_eq!(large.save(0).len(), 8192);
+    }
+    let mut invalid = rom(5, 3, 3, 0);
+    invalid.copy_within(256..336, 0x40100);
+    assert!(Cart::new(invalid).is_err());
+    let mut r = rom(5, 3, 2, 0);
     r.copy_within(256..336, 0x40100);
     let mut multi = Cart::new(r).unwrap();
     multi.write(0x4000, 2);
@@ -403,12 +421,20 @@ fn boot_mapping_and_state_identity() {
     assert_eq!(n.audio, pcm);
     assert_eq!(sha(&n.snapshot()), sha(&expected))
 }
-fn sgb_packet(mut pulse: impl FnMut(u8), op: u8, arg: u8) {
+fn sgb_rom(flag: u8, licensee: u8) -> Vec<u8> {
+    let mut r = rom(0, 0, 0, 0);
+    r[256] = 0x76; // HALT while the LCD runs.
+    r[0x146] = flag;
+    r[0x14b] = licensee;
+    checksum(&mut r);
+    r
+}
+fn sgb_packet(mut pulse: impl FnMut(u8), op: u8, args: &[u8]) {
     pulse(0);
     pulse(48);
     let mut bytes = [0; 16];
     bytes[0] = op * 8 + 1;
-    bytes[1] = arg;
+    bytes[1..1 + args.len()].copy_from_slice(args);
     for b in bytes {
         for i in 0..8 {
             pulse(if b & (1 << i) == 0 { 32 } else { 16 });
@@ -420,27 +446,80 @@ fn sgb_packet(mut pulse: impl FnMut(u8), op: u8, arg: u8) {
 }
 
 #[test]
+fn sgb_commands_require_both_header_fields() {
+    for (flag, licensee, enhanced) in [(3, 0, false), (0, 0x33, false), (3, 0x33, true)] {
+        let r = sgb_rom(flag, licensee);
+        let auto = Machine::new(r.clone(), Model::Auto, vec![]).unwrap();
+        assert_eq!(auto.model, if enhanced { Model::Sgb } else { Model::Dmg });
+        for model in [Model::Sgb, Model::Sgb2] {
+            let mut m = Machine::new(r.clone(), model, vec![]).unwrap();
+            sgb_packet(|v| m.poke_cpu(0xff00, v), 17, &[1]); // MLT_REQ
+            sgb_packet(|v| m.poke_cpu(0xff00, v), 0, &[31]); // PAL01
+            assert_eq!(m.players(), if enhanced { 2 } else { 1 });
+            let border = m.video(true, false);
+            assert_eq!(border.len(), 256 * 224 * 4);
+            assert_eq!(
+                &border[..4],
+                if enhanced {
+                    &[255, 0, 0, 255]
+                } else {
+                    &[255; 4]
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn sgb_transferred_palettes_share_the_backdrop() {
+    for model in [Model::Sgb, Model::Sgb2] {
+        let mut m = Machine::new(sgb_rom(3, 0x33), model, vec![]).unwrap();
+        m.poke_cpu(0xff40, 0);
+        m.poke_cpu(0xff47, 0xe4);
+        // Tile zero carries two palettes. Their first entries are red and green.
+        m.ppu.vram[..16].copy_from_slice(&[31, 0, 0, 0, 0, 0, 0, 0, 0xe0, 3, 0, 0x7c, 0, 0, 0, 0]);
+        sgb_packet(|v| m.poke_cpu(0xff00, v), 11, &[]); // PAL_TRN
+        m.poke_cpu(0xff40, 0x91);
+        m.frame([0; 4]);
+        sgb_packet(|v| m.poke_cpu(0xff00, v), 10, &[0, 0, 1]); // PAL_SET
+        sgb_packet(|v| m.poke_cpu(0xff00, v), 5, &[1, 0x21]); // ATTR_LIN, column 1
+        m.ppu.vram[..16].fill(0);
+        m.ppu.vram[0] = 0x40; // Shade 1 at x=1 within every tile.
+        m.frame([0; 4]);
+        let red = [255, 0, 0, 255];
+        let image = m.video(false, false);
+        for x in [0, 8, 16] {
+            assert_eq!(&image[4 * x..4 * x + 4], &red);
+        }
+        assert_eq!(&image[36..40], &[0, 0, 255, 255]); // Palette 1 still supplies blue.
+        assert_eq!(&m.video(true, false)[..4], &red);
+        sgb_packet(|v| m.poke_cpu(0xff00, v), 23, &[3]); // MASK_EN backdrop
+        m.frame([0; 4]);
+        assert_eq!(&m.video(false, false)[36..40], &red);
+    }
+}
+
+#[test]
 fn sgb_freeze_survives_lcd_shutdown_and_tile_transfer() {
     for model in [Model::Sgb, Model::Sgb2] {
-        let mut m = Machine::new(rom(0, 0, 0, 0), model, vec![]).unwrap();
-        m.cart.rom[256] = 0x76; // HALT while the LCD runs.
+        let mut m = Machine::new(sgb_rom(3, 0x33), model, vec![]).unwrap();
         m.frame([0; 4]);
         let white = m.video(false, false);
         assert!(white.iter().all(|&v| v == 255));
         assert_eq!(&m.video(true, false)[..4], &[255; 4]);
-        sgb_packet(|v| m.poke_cpu(0xff00, v), 23, 1); // MASK_EN
+        sgb_packet(|v| m.poke_cpu(0xff00, v), 23, &[1]); // MASK_EN
         m.poke_cpu(0xff40, 0);
         assert!(m.video(false, false) == white);
         for addr in 0x8000..0x8010 {
             m.poke_cpu(addr, 0xff);
         }
-        sgb_packet(|v| m.poke_cpu(0xff00, v), 19, 0); // CHR_TRN
+        sgb_packet(|v| m.poke_cpu(0xff00, v), 19, &[0]); // CHR_TRN
         m.poke_cpu(0xff40, 0x91);
         m.frame([0; 4]);
         // The transferred tile changes the border while the game stays frozen.
         assert_eq!(&m.video(true, false)[..4], &[0, 0, 0, 255]);
         assert!(m.video(false, false) == white);
-        sgb_packet(|v| m.poke_cpu(0xff00, v), 23, 0);
+        sgb_packet(|v| m.poke_cpu(0xff00, v), 23, &[0]);
         m.frame([0; 4]);
         assert!(m.video(false, false) == [0, 0, 0, 255].repeat(160 * 144));
     }
@@ -452,7 +531,7 @@ fn adapter_mask_and_border() {
     let mut data = vec![0; 4096];
     data[0] = 128;
     fn send(s: &mut sgb::Adapter, op: u8, arg: u8, data: &[u8]) {
-        sgb_packet(|v| s.pulse(v), op, arg);
+        sgb_packet(|v| s.pulse(v), op, &[arg]);
         if op == 19 || op == 20 {
             for y in 0..104 {
                 for x in 0..160 {

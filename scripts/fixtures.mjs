@@ -25,6 +25,10 @@ function game(name, color, sgb, type, ram, size = 0) {
   rom.set([0xc3, 0x50, 1], 256);
   rom.write("STAR TRAIL", 308);
   rom[323] = color;
+  if (sgb) {
+    rom.write("00", 0x144);
+    rom[0x14b] = 0x33;
+  }
   rom[326] = sgb ? 3 : 0;
   rom[327] = type;
   rom[328] = size;
@@ -235,7 +239,7 @@ game("dual", 128, false, 16, 2);
 game("super", 0, true, 9, 2);
 for (const [name, t, r, s] of [
   ["plain", 0, 0, 0],
-  ["multi", 3, 3, 5],
+  ["multi", 3, 2, 5],
   ["mbc2", 6, 0, 2],
   ["mbc30", 16, 5, 2],
   ["rumble", 30, 2, 1],

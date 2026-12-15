@@ -83,10 +83,9 @@ impl Machine {
     pub fn new(rom: Vec<u8>, model: Model, boot: Vec<u8>) -> Result<Self, String> {
         let cart = Cart::new(rom)?;
         let cgb = cart.rom[323];
-        let enhanced = cart.rom[326] == 3;
         let model = match model {
             Model::Auto if cgb & 128 != 0 => Model::Cgb,
-            Model::Auto if enhanced => Model::Sgb,
+            Model::Auto if cart.supports_sgb() => Model::Sgb,
             Model::Auto => Model::Dmg,
             m => m,
         };
