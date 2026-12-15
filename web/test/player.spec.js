@@ -110,6 +110,7 @@ async function geometry(p, width, height, full) {
     "filter",
   ];
   if (!full) controls.push("scale", "open");
+  if (width <= 850) controls.push("select", "start");
   if (await p.locator("#play").isEnabled())
     controls.push("states", "save", "load", "profiles");
   for (const [i, id] of controls.entries()) {
@@ -220,6 +221,28 @@ test("responsive player", async ({ page: p }) => {
     }
   }
 });
+test("narrow landscape keeps the game name and both pickers clear of Select and Start", async ({
+  page: p,
+}) => {
+  await ready(p);
+  await open(p);
+  for (const width of [324, 350, 375]) {
+    await p.setViewportSize({ width, height: 320 });
+    await geometry(p, width, 320, false);
+    await expect(p.locator("#name")).toHaveText("star.gb");
+    await panelFits(p, "#name");
+    for (const [button, title] of [
+      ["#open", "Change game"],
+      ["#profiles", "Save data"],
+    ]) {
+      await p.click(button);
+      await expect(p.locator("#heading")).toHaveText(title);
+      await panelFits(p, "#picker");
+      await p.click("#close");
+    }
+  }
+});
+
 test("native fullscreen and game picker", async ({ page: p }) => {
   await ready(p);
   await open(p);

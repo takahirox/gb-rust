@@ -857,6 +857,27 @@ body.immersive {
     overflow: hidden;
   }
 }
+/* Let the summary use the space between Select and Start independently
+   of the wider D-pad and action buttons above them. */
+@media (orientation: landscape) and (width < 500px) {
+  body:not(.immersive) #player {
+    grid-template-columns: 48px auto minmax(0, 1fr) auto 48px;
+    grid-template-areas:
+      "pad pad screen ab ab"
+      "select library library library start"
+      "tools tools tools tools tools"
+      "notice notice notice notice notice";
+  }
+  body:not(.immersive) .system {
+    min-width: 0;
+    width: 100%;
+    padding-inline: 2px;
+    font-size: 12px;
+  }
+  #library #profiles {
+    width: 72px;
+  }
+}
 /* Use the sides of a landscape tablet for touch even with browser chrome hidden. */
 @media (orientation: landscape) and (min-height: 541px) and (pointer: coarse),
   (orientation: landscape) and (min-height: 541px) and (max-width: 850px) {
