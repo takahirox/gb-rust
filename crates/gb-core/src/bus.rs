@@ -206,7 +206,8 @@ impl Machine {
                 79 | 81..=84 | 108 | 112 | 116 => self.io[i] = v,
                 85 => {
                     if self.io[i] < 128 && v < 128 {
-                        self.io[i] |= 128;
+                        // Cancelling HDMA latches the written length and sets the idle bit.
+                        self.io[i] = v | 0x80;
                         return;
                     }
                     self.io[i] = v & 127;

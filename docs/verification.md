@@ -10,13 +10,13 @@ firmware is required for the workspace, fixture or browser checks.
 
 | Criterion | Procedure and expected result | Observed locally |
 | --- | --- | --- |
-| AC1 | Run the README formatter, strict Clippy, workspace tests, release WASM and runner builds, npm ci, build and git diff checks. Expect clean exits | PASS. 15 Rust tests, both release targets, locked installs, production build and whitespace checks succeeded |
-| AC2 | Run core tests and the public suite procedure below. Expect applicable signatures and exact RGBA | FAIL on pinned inputs. 206 passes, two HDMA cancellation failures, 11 unsupported silicon cases and two exact acid2 comparisons |
+| AC1 | Run the README formatter, strict Clippy, workspace tests, release WASM and runner builds, npm ci, build and git diff checks. Expect clean exits | PASS. 16 Rust tests, both release targets, locked installs, production build and whitespace checks succeeded |
+| AC2 | Run core tests and the public suite procedure below. Expect applicable signatures and exact RGBA | PASS on pinned inputs. 208 passes, 11 unsupported silicon cases and two exact acid2 comparisons |
 | AC3 | Run `node scripts/check.mjs` and component tests for media geometry, boot mapping, clock, multiplayer and mapper registers | PASS. [Replays](results/replay.txt) and [board matrix](hardware.md#cartridge-matrix) include six self-checking cartridge programs, synthetic boot programs and expected rejection cases |
 | AC4 | Compare replay state bytes, movement, score, audio and final frames across native and WASM | PASS. 15 native paths and seven browser/native pairs. Same final RGBA and full stereo PCM hashes for each pair. Restored continuation repeated identically |
 | AC5 | Inspect screenshots and assert aspect, containment, stationary controls, video and panel separation | PASS. [62 captures](parity.md) from the local production build, including color, monochrome, SGB, picker and quota cases |
-| AC6 | Run Chromium input and playback tests. Expect release on blur, tab suspension, rate and audio changes, bounded reverse history and persistent preferences | PASS. [Player tests](../web/test/player.spec.js) include simulated controller and simultaneous touch, all eight speeds, gain, reversed samples, paused rewind, model settings, native fullscreen and fallback |
-| AC7 | Exercise user data operations, invalid inputs and failed commits without crossing profiles or losing the current game | PASS. File cancel, same-name library entries, state selection, overwrite, import/export, version, length, game, model and firmware checks, native retention, clock, stale checkpoint, quota, denied storage and concurrent writer covered |
+| AC6 | Run Chromium input and playback tests. Expect release on blur, tab suspension, rate and audio changes, bounded reverse history and persistent preferences | PASS. [Player tests](../web/test/player.spec.js) include simulated controller, simultaneous touch, keyboard and touch transitions during delayed autosaves, all eight speeds, gain, reversed samples, paused rewind, model settings, native fullscreen and fallback |
+| AC7 | Exercise user data operations, invalid inputs and failed commits without crossing profiles or losing the current game | PASS. File cancel, same-name library entries, state selection, overwrite, import/export, version, length, game, model and firmware checks, native retention, running and halted RTC across repeated departures, stale checkpoint, rejected Play/Pause writes and retries, quota, denied storage and concurrent writer covered |
 | AC8 | Run `npm --prefix web test` and `npm --prefix web run audit` against dist | PASS. [Browser log](results/browser.txt), 13 allowed files and 12 shell digests. Offline reload, local import, save/load, resume, request origin, [bad and interrupted installs, two clients and independent caches](../web/test/update.spec.js) checked |
 | AC9 | Inspect commands, links, artifacts and workflow. Require a passing hosted PR run on the reviewed revision | Local inspection and actionlint PASS. Hosted run PENDING. No PR or deployment performed here |
 
@@ -93,7 +93,7 @@ are outside this automated run.
 | --- | --- | --- |
 | [Blargg collection c240dd7d](https://github.com/retrio/gb-test-roms/tree/c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15), no blanket redistribution license assumed | DMG and CGB CPU instructions, instruction and memory timing via serial Passed, each model's 12 sound singles via A000–A003 = 00 DE B0 61 | PASS 30, including all 11 CPU groups per model |
 | [Mooneye 31510e12](https://github.com/Gekkio/mooneye-test-suite/tree/31510e12eea6286d36eea060a6adde755e1067aa), MIT | acceptance, emulator-only and misc, BC/DE/HL = 0305080D1522 | PASS 106. UNSUPPORTED 5 for DMG0, MGB startup or CGB0 |
-| [SameSuite f15645fb](https://github.com/LIJI32/SameSuite/tree/f15645fb049a47ea235f6d2c9a033e72d8087901), X11 | All 78 generated ROMs, same Fibonacci signature, later CGB, AGB and SGB paths | PASS 70. FAIL 2 for HDMA cancellation. UNSUPPORTED 6 for revision-specific early CGB APU cases |
+| [SameSuite f15645fb](https://github.com/LIJI32/SameSuite/tree/f15645fb049a47ea235f6d2c9a033e72d8087901), X11 | All 78 generated ROMs, same Fibonacci signature, later CGB, AGB and SGB paths | PASS 72 including both HDMA cancellation cases. UNSUPPORTED 6 for revision-specific early CGB APU cases |
 | [dmg-acid2 8a98ce73](https://github.com/mattcurrie/dmg-acid2/tree/8a98ce731f96dde032ffb22ec36dc985d78fdb18), MIT | Release v1.0, DMG, 60 frames, reference-dmg.png | PASS 23,040 of 23,040 pixels |
 | [cgb-acid2 04c6ca40](https://github.com/mattcurrie/cgb-acid2/tree/04c6ca40cf75b6a93513fe596de4ab797efaff97), MIT | Release v1.0, CGB, 60 frames, reference.png | PASS 23,040 of 23,040 pixels |
 
@@ -102,18 +102,18 @@ are outside this automated run.
 reference pixel. Unsupported rows report the actual registers observed on
 the nearest available model. They are excluded from pass counts.
 
-### HDMA cancellation blocker
+### HDMA cancellation
 
-`python3 scripts/external.py` exits 1. The pinned [Pan Docs FF55 rule](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/VDMA.md)
-preserves the remaining count on cancellation. The core reports `0x83` before
-any of four blocks transfer and `0x82` after one. SameSuite's
-[LCD off](https://github.com/LIJI32/SameSuite/blob/f15645fb049a47ea235f6d2c9a033e72d8087901/dma/hdma_lcd_off.asm#L22)
+The [original SameSuite commit](https://github.com/LIJI32/SameSuite/commit/40f608914f965116e7b6f37637b56572e3b28004)
+reports confirmation on CGB-B, CGB-D and AGS-001. The core follows that
+evidence where it conflicts with the [pinned Pan Docs FF55 rule](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/VDMA.md).
+Both [LCD off](https://github.com/LIJI32/SameSuite/blob/f15645fb049a47ea235f6d2c9a033e72d8087901/dma/hdma_lcd_off.asm#L22)
 and [mode 0](https://github.com/LIJI32/SameSuite/blob/f15645fb049a47ea235f6d2c9a033e72d8087901/dma/hdma_mode0.asm#L22)
-tests both expect `0x80` after one block. For each ROM, the runner's
-`--model cgb --frames 180 --dump target/hdma.bin` output differs from the 40-byte
-`CorrectResults` table only at `$8821`, the FF55 read after cancellation.
-Resume AC2 review when hardware evidence or a corrected reference resolves
-the disagreement, then rerun the core and public diagnostics.
+write `0x83`, read `0x02` after one block, then write `0x00` to cancel.
+The runner's `--model cgb --frames 180 --dump target/hdma.bin` now shows
+`02 80` at `$8820–8821` in both tests. The core uses the low seven bits of
+the cancellation write with bit 7 set. The nonzero write in the Rust test
+checks this interpretation separately from the two hardware-tested cases.
 
 ### Alternate assembler experiment (before the HDMA fix)
 
@@ -156,9 +156,8 @@ shell list and never add user data to the cache. The [audit](../web/audit.js)
 checks the file allowlist, hashes, WASM, manifest, icon dimensions, CSP and
 network references.
 
-Use Refs #3 while AC2 is blocked and AC9 is pending. Resume release review
-when the HDMA discrepancy is resolved and hosted checks for the reviewed
-commit are available. Record the actual PR head and run
+Use Refs #3 while AC9 is pending. Resume release review when hosted checks
+for the updated commit are available. Record the actual PR head and run
 links, reconfirm the assembler distinction and rerun affected checks on
 changes. No Pages settings or device installation are required for local
 verification.

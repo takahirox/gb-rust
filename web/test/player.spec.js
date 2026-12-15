@@ -368,6 +368,9 @@ test("a queued Save cannot overwrite the next profile's selected state", async (
   await p.locator("#items").getByText("Save 2").click();
   await p.waitForFunction(() => !!window.finishSwitch);
   await p.click("#close");
+  await p.keyboard.down("ArrowRight");
+  await expect(p.locator('[data-key="1"]')).not.toHaveClass(/pressed/);
+  await p.keyboard.up("ArrowRight");
   await expect(p.locator("#profile")).toHaveText("Save 1");
   await expect(p.locator("#target")).toHaveText("New state");
   await p.click("#save");
@@ -434,6 +437,14 @@ test("manual states, overwrite, export, import, validation and separate resume",
     await p.click("#close");
   }
 });
+function simulateQuotaFailure() {
+  const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (...args) {
+    if (window.fail)
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    return put.apply(this, args);
+  };
+}
 test("quota retry, recovery copy, and stale writer", async ({
   page: p,
   context,
@@ -442,15 +453,8 @@ test("quota retry, recovery copy, and stale writer", async ({
   await open(p);
   await p.click("#play");
   const before = await picture(p);
-  await p.evaluate(() => {
-    const put = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function (...args) {
-      if (window.fail)
-        throw new DOMException("Quota exceeded", "QuotaExceededError");
-      return put.apply(this, args);
-    };
-    window.fail = true;
-  });
+  await p.evaluate(simulateQuotaFailure);
+  await p.evaluate(() => (window.fail = true));
   await p.click("#open");
   await file(p, "Open local game…", fixture("super"));
   await expect(p.locator("#error")).toContainText("Quota");
@@ -858,3 +862,161 @@ test("four standard pads, keyboard mapping and shortcuts in dialogs", async ({
   await expect(p.locator("#play")).toBeEnabled();
   await expect(p.locator("canvas")).toHaveAttribute("width", "160");
 });
+
+test("failed Pause and Play keep the previous playback setting until a successful change", async ({
+  page: p,
+}) => {
+  await p.addInitScript(simulateQuotaFailure);
+  await ready(p);
+  await open(p);
+  for (const [before, after] of [
+    ["Pause", "Play"],
+    ["Play", "Pause"],
+  ]) {
+    await p.evaluate(() => (window.fail = true));
+    await p.click("#play");
+    await expect(p.locator("#status")).toContainText("Quota");
+    await expect(p.locator("#play")).toHaveText(before);
+    await p.evaluate(() => (window.fail = false));
+    await p.click("#retry");
+    await expect(p.locator("#retry")).toBeHidden();
+    await expect(p.locator("#play")).toHaveText(before);
+    await p.click("#play");
+    await expect(p.locator("#play")).toHaveText(after);
+    await p.reload();
+    await expect(p.locator("#play")).toBeEnabled();
+    await expect(p.locator("#play")).toHaveText(after);
+  }
+});
+
+test("keyboard and touch presses and releases reach gameplay during delayed autosaves", async ({
+  page: p,
+}) => {
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.addInitScript(() => {
+    const interval = window.setInterval;
+    window.setInterval = (fn, ms, ...args) => {
+      if (ms === 5000) window.autosave = fn;
+      else return interval(fn, ms, ...args);
+    };
+  });
+  await ready(p);
+  await open(p);
+  await p.evaluate(async () => {
+    const { Store } = await import("./storage.js");
+    const { History } = await import("./machine.js");
+    const record = History.prototype.record;
+    History.prototype.record = function (core, pads) {
+      window.mask = pads;
+      return record.call(this, core, pads);
+    };
+    const write = Store.prototype.write;
+    Store.prototype.write = async function (...args) {
+      await new Promise((resolve) => (window.finishWrite = resolve));
+      await write.apply(this, args);
+      window.finishWrite = null;
+    };
+  });
+  const startWrite = async () => {
+    await p.evaluate(() => window.autosave());
+    await p.waitForFunction(() => !!window.finishWrite);
+  };
+  const finishWrite = async () => {
+    await p.evaluate(() => window.finishWrite());
+    await p.waitForFunction(() => !window.finishWrite);
+  };
+  const session = await p.context().newCDPSession(p);
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  const r = await p.locator('[aria-label="Down"]').boundingBox();
+  await startWrite();
+  await p.keyboard.down("ArrowRight");
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: r.x + r.width / 2, y: r.y + r.height / 2 }],
+  });
+  await expect.poll(() => p.evaluate(() => window.mask)).toBe(9);
+  await finishWrite();
+  await startWrite();
+  await expect.poll(() => p.evaluate(() => window.mask)).toBe(9);
+  await p.keyboard.up("ArrowRight");
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await expect.poll(() => p.evaluate(() => window.mask)).toBe(0);
+  await finishWrite();
+  const saved = await data(p);
+  expect(saved[0]).toBeGreaterThan(68);
+  expect(saved[1]).toBeGreaterThan(80);
+});
+
+for (const halted of [false, true]) {
+  test(`hidden RTC counts time once on return and pagehide/reopen (halted=${halted})`, async ({
+    page: p,
+  }) => {
+    const start = Date.UTC(2026, 0, 1);
+    await p.clock.setFixedTime(start);
+    await ready(p);
+    await open(p, "dual");
+    if (halted) {
+      const bytes = await data(p);
+      bytes[50] |= 0x40;
+      createHash("sha256")
+        .update(bytes.subarray(0, -32))
+        .digest()
+        .copy(bytes, bytes.length - 32);
+      await p.click("#profiles");
+      await file(p, "Import as new save…", bytes, "halted.gbrtc");
+      await expect(p.locator("#profile")).toHaveText("Save 2");
+    }
+    await p.click("#play");
+    await expect(p.locator("#play")).toHaveText("Play");
+    const initial = (await data(p))[46];
+    const visibility = (hidden) =>
+      p.evaluate((value) => {
+        Object.defineProperty(document, "hidden", {
+          value,
+          configurable: true,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, hidden);
+    await visibility(true);
+    await p.clock.setFixedTime(start + 7000);
+    await visibility(false);
+    const seconds = initial + (halted ? 0 : 7);
+    expect((await data(p))[46]).toBe(seconds);
+
+    await visibility(true);
+    await p.clock.setFixedTime(start + 32000);
+    const saved = await p.evaluate(async () => {
+      const { Store } = await import("./storage.js");
+      const db = new Store();
+      await db.open();
+      const { hash, profile } = db.meta.last;
+      const token = db.meta.last.token;
+      dispatchEvent(new PageTransitionEvent("pagehide"));
+      // IndexedDB queues this read behind the pagehide transaction.
+      const auto = await db.get("auto");
+      const bytes = await db.required("native/" + hash + "/" + profile);
+      db.db.close();
+      return {
+        updated: auto.token !== token,
+        autoTime: auto.time,
+        nativeTime: Number(new DataView(bytes.buffer).getBigUint64(38, true)),
+        seconds: bytes[46],
+      };
+    });
+    const departure = start / 1000 + 7;
+    expect(saved).toEqual({
+      updated: true,
+      autoTime: departure,
+      nativeTime: departure,
+      seconds,
+    });
+    await p.reload();
+    await expect(p.locator("#status")).toContainText("Resumed");
+    await expect(p.locator("#play")).toHaveText("Play");
+    const expected = seconds + (halted ? 0 : 25);
+    expect((await data(p))[46]).toBe(expected);
+  });
+}
