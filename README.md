@@ -48,14 +48,28 @@ Slide on the touch D-pad for diagonals and hold other buttons with a second
 finger. SGB games can request up to four standard controllers in connection
 order. On MBC7 the D-pad also supplies tilt. No sensor prompt is needed.
 
-Settings include the hold speed (¼, ½, ¾, 1½, 2, 3, 4 or 8×), monochrome
-green or grayscale, and the SGB border. The toolbar offers Play/Pause, Reset,
-fullscreen, volume, 1× through 3× or Fit, and LCD or Pixel display. Compact
-layouts move audio and display options into Settings. The defaults are 2×
-while held, 100% volume, 3× scale and LCD. Releasing rewind keeps the displayed
-branch, including cartridge memory. Rewind takes priority over speed.
+The toolbar keeps Play/Pause, Reset, Save state, Save, Load and Fullscreen
+together. Choose a multiplier (¼, ½, ¾, 1½, 2, 3, 4 or 8×) next to the double
+arrows. Hold the right arrows to use it and release for normal speed. Hold
+the left arrows to rewind, even while paused. Rewind takes priority over
+speed. Releasing it keeps the displayed progress, including cartridge memory.
+
+The speaker toggles mute. Adjusting volume restores sound. Scale uses the
+native picture at 1×, 2× or 3× when space permits. **Fit** uses the available
+space. Choose **LCD** for a light pixel grid or **Pixel** for the plain
+picture. These controls stay on the toolbar on phones. Defaults are 2×
+while held, 100% volume, 3× scale and LCD.
+
+**Save data** sits beside Current game. In fullscreen, find it and Settings
+on the bottom toolbar. Fullscreen fits the picture until you choose Exit or
+press Escape. On a phone, rotate to put the touch controls beside the screen.
+Open **Help** for the keyboard reference and installation steps.
 
 ## Models and firmware
+
+Open **Settings** in the header to change hardware, choose a green or
+grayscale monochrome palette, toggle the SGB border or request persistent
+storage. Video, speed and sound preferences apply across games.
 
 Auto selects CGB for dual-mode or color-only media, then SGB for enhanced
 media, otherwise DMG. Settings remembers model choice per game and restarts
@@ -79,7 +93,8 @@ No commercial library or hardware revision is claimed to be fully verified.
 **Save data** opens profiles. Start with Save 1, duplicate it before rewinding
 or loading a state, and export current progress regularly. Import creates a
 separate profile. Use **Save state** to select New state or a timestamp, then
-press **Save** or **Load**. The automatic resume checkpoint is separate.
+press **Save** or **Load**. Save overwrites the selected entry. Import creates
+a separate state. The automatic resume checkpoint is separate.
 See [storage and recovery](docs/saves.md) for formats, failure handling and
 what survives closing the app.
 
