@@ -50,7 +50,8 @@ export function controls(enabled) {
       e.target.closest?.(
         "dialog,input,select,textarea,#status,[contenteditable]",
       ) ||
-      (e.code === "Enter" && e.target.closest?.("button,a"))
+      (["Enter", "ShiftLeft", "ShiftRight"].includes(e.code) &&
+        e.target.closest?.("button,a"))
     )
       return;
     if (keys[e.code]) {

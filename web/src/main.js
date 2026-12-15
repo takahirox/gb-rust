@@ -622,7 +622,7 @@ function change(k, v) {
   settings[k] = v;
   sync();
   dirty = true;
-  if (db.meta) run(flush, k === "muted");
+  if (db.meta) run(flush, k === "muted" || k === "speed");
 }
 $("mute").onclick = () => change("muted", !settings.muted);
 $("volume").oninput = (e) => {
