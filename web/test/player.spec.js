@@ -1450,6 +1450,69 @@ async function panelFits(p, selector) {
   );
 }
 
+test("tabbing out of compact Help reveals the focused control and preserves paused progress", async ({
+  page: p,
+}) => {
+  await p.setViewportSize({ width: 320, height: 568 });
+  await ready(p);
+  await open(p);
+  await p.click("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  const checkpoint = () =>
+    p.evaluate(async () => {
+      const { Store } = await import("./storage.js");
+      const db = new Store();
+      await db.open();
+      const { token } = await db.get("auto");
+      db.db.close();
+      return token;
+    });
+  const token = await checkpoint();
+  const paused = await picture(p);
+  const guide = p.locator("#guide");
+  async function checkFocus(selector) {
+    const target = p.locator(selector);
+    await expect(target).toBeFocused();
+    await expect(target).toBeInViewport({ ratio: 0.99 });
+    await expect(target).toHaveCSS("outline-style", "solid");
+  }
+  for (const [width, height] of [
+    [320, 568],
+    [568, 320],
+  ]) {
+    await p.setViewportSize({ width, height });
+    await p.focus("#help");
+    await p.keyboard.press("Enter");
+    await checkFocus("#guide");
+    await p.keyboard.press("Tab");
+    await checkFocus("#guide button");
+    await p.keyboard.press("Tab");
+    await expect(guide).toBeHidden();
+    await checkFocus("header a");
+    for (const target of ["canvas", "#profiles", "#open", "#play", "#reset"]) {
+      await p.keyboard.press("Tab");
+      await checkFocus(target);
+    }
+
+    await p.focus("#help");
+    await p.keyboard.press("Enter");
+    await checkFocus("#guide");
+    await p.keyboard.press("Shift+Tab");
+    await expect(guide).toBeHidden();
+    await checkFocus("#help");
+
+    await p.keyboard.press("Enter");
+    await p.keyboard.press("Tab");
+    await checkFocus("#guide button");
+    await p.keyboard.press("Enter");
+    await expect(guide).toBeHidden();
+    await checkFocus("#help");
+    await expect(p.locator("#play")).toHaveText("Play");
+    expect(await picture(p)).toBe(paused);
+    expect(await checkpoint()).toBe(token);
+  }
+});
+
 test("Help and game picker keyboard, light dismissal, long duplicate names and retained states", async ({
   page: p,
 }) => {
