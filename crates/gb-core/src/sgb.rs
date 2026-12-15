@@ -1,4 +1,5 @@
 use super::*;
+const MAX_COMMAND_BYTES: usize = 7 * 16;
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Adapter {
     packets: Vec<u8>,
@@ -53,7 +54,7 @@ impl Adapter {
             && self.files.len() == 4096
             && matches!(self.signal.len(), 0 | 4096)
             && self.bits <= 128
-            && self.packets.len() <= 112
+            && self.packets.len() <= MAX_COMMAND_BYTES
     }
     pub fn pulse(&mut self, v: u8) {
         // Rising P15 selects the next controller, even during packet transfer.
@@ -62,7 +63,8 @@ impl Adapter {
         }
         self.scan = v;
         if v == 0 {
-            if self.bits != 128 {
+            // A packet is incomplete until its stop bit ends reception.
+            if self.receiving || self.bits != 128 {
                 self.packets.clear()
             }
             self.bits = 0;
@@ -78,6 +80,11 @@ impl Adapter {
         }
         if self.bits < 128 {
             if self.bits.is_multiple_of(8) {
+                if self.packets.len() >= MAX_COMMAND_BYTES {
+                    self.packets.clear();
+                    self.receiving = false;
+                    return;
+                }
                 self.packets.push(0)
             }
             if let Some(last) = self.packets.last_mut() {

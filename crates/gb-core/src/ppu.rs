@@ -177,7 +177,10 @@ impl Ppu {
         let eq = io[68] == io[69];
         io[65] = io[65] & 248 | self.mode | ((eq as u8) << 2);
         let line = (eq && io[65] & 64 != 0) || (self.mode != 3 && io[65] & (8 << self.mode) != 0);
-        if !self.stat && line && io[64] & 128 != 0 {
+        self.drive_stat(io, line)
+    }
+    fn drive_stat(&mut self, io: &mut [u8], line: bool) {
+        if !self.stat && line {
             io[15] |= 2
         }
         self.stat = line
@@ -211,8 +214,11 @@ impl Ppu {
             return false;
         }
         self.dot += dots;
-        if self.line == 143 && self.dot == 452 && advanced && io[65] & 32 != 0 {
-            io[15] |= 2
+        // The mode 2 pulse at VBlank shares the STAT line with HBlank,
+        // coincidence and mode 1. On CGB it arrives four dots earlier.
+        let pulse_dot = if advanced { 452 } else { 456 };
+        if self.line == 143 && self.dot == pulse_dot && io[65] & 32 != 0 {
+            self.drive_stat(io, true)
         }
         let mut hblank = false;
         if self.dot >= 456 {
@@ -229,9 +235,6 @@ impl Ppu {
             } else if self.line == 144 {
                 self.mode = 1;
                 io[15] |= 1;
-                if !advanced && io[65] & 32 != 0 {
-                    io[15] |= 2
-                }
             }
         } else if self.line == 153 && self.dot >= 4 && io[68] != 0 {
             io[68] = 0

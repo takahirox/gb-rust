@@ -218,8 +218,10 @@ impl Machine {
             .reject_trailing_bytes()
             .deserialize(&bytes[8..bytes.len() - 32])
             .map_err(|_| "Malformed state")?;
+        // Only a mapped CGB/AGB boot ROM can override the header via SYS.
+        let firmware_selects_mode = self.model.advanced() && !self.boot.is_empty();
         if m.model != self.model
-            || m.native != self.native
+            || !firmware_selects_mode && m.native != self.native
             || m.boot_hash != self.boot_hash
             || m.mapped && self.boot.is_empty()
             || !self.cart.compatible(&m.cart)
