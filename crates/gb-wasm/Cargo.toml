@@ -1,0 +1,11 @@
+[package]
+name = "gb-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gb-core = { path = "../gb-core" }
+
+[lib]
+crate-type = ["cdylib"]
