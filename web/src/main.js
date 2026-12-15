@@ -15,7 +15,8 @@ const uid = () => crypto.randomUUID();
 let core,
   active,
   playing = false,
-  busy = false,
+  operation = null,
+  away = null,
   failure = "",
   settings = {
     volume: 100,
@@ -30,9 +31,15 @@ let last = 0,
   debt = 0,
   rate = 1,
   dirty = false;
-const input = controls(
-  () => !!active && !busy && !picker.open && !document.hidden,
-);
+const canPlay = () =>
+  !!active &&
+  operation !== "foreground" &&
+  !picker.open &&
+  !document.hidden &&
+  away === null;
+const input = controls(canPlay);
+// The RTC stays frozen until return, even if pagehide triggers another write.
+const sessionTime = () => away ?? now();
 const game = (meta = db.meta) => meta.games[active.hash];
 const profile = (g) => g.profiles.find((p) => p.id === g.selected);
 const key = (hash, g) => "native/" + hash + "/" + g.selected;
@@ -81,24 +88,24 @@ function bindSelection(fn) {
 // Serialize actions, including autosaves, to avoid losing a quick second
 // change while the previous transaction is still in flight.
 const pending = [];
-async function run(fn, preserveInput = false) {
-  if (busy) {
+async function run(fn, background = false) {
+  if (operation) {
     if (pending.length >= 24) {
       problem(Error("Storage busy. Try again."));
       return;
     }
-    pending.push([bindSelection(fn), preserveInput]);
+    pending.push([bindSelection(fn), background]);
     return;
   }
-  busy = true;
-  if (!preserveInput) release();
+  operation = background ? "background" : "foreground";
+  if (!background) release();
   try {
     await fn();
   } catch (e) {
     problem(e);
   } finally {
-    busy = false;
-    if (!preserveInput) last = 0;
+    operation = null;
+    if (!background) last = 0;
     sync();
     if (pending.length) run(...pending.shift());
   }
@@ -124,7 +131,7 @@ function checkpoint(
 ) {
   const { hash } = session,
     g = meta.games[hash],
-    time = now();
+    time = sessionTime();
   changes.push([key(hash, g), core.save(time, stage)]);
   profile(g).saved = true;
   if (meta.library[hash]) {
@@ -139,13 +146,19 @@ function checkpoint(
     changes.push(["auto", { ...meta.last, bytes: core.snapshot(stage) }]);
   }
 }
-async function flush() {
+async function flush(play = playing) {
   if (!db.meta) throw Error("Storage unavailable");
   const meta = structuredClone(db.meta),
     changes = [];
-  if (active) checkpoint(meta, changes);
-  await write(meta, changes);
+  if (active) checkpoint(meta, changes, active, false, play);
+  // Frames played during the write belong to the next checkpoint.
   dirty = false;
+  try {
+    await write(meta, changes);
+  } catch (e) {
+    dirty = true;
+    throw e;
+  }
 }
 function sync() {
   const g = active && game(),
@@ -250,7 +263,7 @@ async function start({
   };
   const p = profile(g);
   if (!p) throw Error("Unknown profile");
-  const time = now();
+  const time = sessionTime();
   if (create instanceof Uint8Array) core.native(create, time);
   else if (p.saved) core.native(await db.required(key(hash, g)), time);
   let message = models[info[0]] + (info[1] ? " · Color" : "") + " · " + name;
@@ -405,8 +418,9 @@ $("help").onclick = () => {
 };
 $("play").onclick = () =>
   run(async () => {
-    playing = !playing;
-    await flush();
+    const next = !playing;
+    await flush(next);
+    playing = next;
     canvas.focus({ preventScroll: true });
   });
 $("reset").onclick = () => run(() => start({ reset: true }));
@@ -624,19 +638,18 @@ addEventListener("keydown", (e) => {
 });
 for (const e of ["pointerdown", "keydown"])
   addEventListener(e, () => sound.unlock(), true);
-let away = 0;
 function depart() {
-  if (!away) away = now();
+  away ??= now();
   release();
   sound.ctx?.suspend().catch(() => {});
   if (active) run(flush);
 }
 function returnToGame() {
-  if (active && away && active.info[2]) {
+  if (active && away !== null && active.info[2]) {
     core.elapsed(Math.max(0, now() - away), false);
     dirty = true;
   }
-  away = 0;
+  away = null;
   last = 0;
   sound.ctx?.resume().catch(() => {});
 }
@@ -650,11 +663,11 @@ addEventListener("pageshow", (e) => {
 addEventListener("pagehide", depart);
 addEventListener("blur", release);
 setInterval(() => {
-  if (!busy && dirty && !failure && !document.hidden) run(flush, true);
+  if (!operation && dirty && !failure && !document.hidden) run(flush, true);
 }, 5000);
 function loop(t) {
   requestAnimationFrame(loop);
-  if (!active || busy || picker.open || document.hidden) {
+  if (!canPlay()) {
     last = 0;
     return;
   }

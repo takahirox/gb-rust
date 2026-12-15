@@ -204,21 +204,43 @@ fn start_hblank_dma() -> Machine {
 }
 
 #[test]
-fn cancelling_hblank_dma_preserves_remaining_length() {
+fn cancelling_hblank_dma_before_the_first_block_stops_the_transfer() {
     let mut m = start_hblank_dma();
-    m.poke_cpu(0xff55, 0);
-    assert_eq!(m.peek(0xff55), 0x83);
+    m.poke_cpu(0xff55, 0x17);
+    assert_eq!(m.peek(0xff55), 0x97);
     for _ in 0..114 {
         m.cycle();
     }
     assert_eq!(m.peek(0x8000), 0);
-    m.poke_cpu(0xff55, 0x83);
-    for _ in 0..114 {
-        m.cycle();
+}
+
+#[test]
+fn cancelling_hblank_dma_after_one_block_with_lcd_off_or_in_mode_zero() {
+    for lcd_on in [false, true] {
+        let mut m = Machine::new(rom(0, 0, 0, 192), Model::Cgb, vec![]).unwrap();
+        if lcd_on {
+            // Start during HBlank on line 1, after the initial LCD startup line.
+            for _ in 0..190 {
+                m.cycle();
+            }
+            assert_eq!(m.peek(0xff44), 1);
+        } else {
+            m.poke_cpu(0xff40, 0);
+        }
+        assert_eq!(m.peek(0xff41) & 3, 0);
+        m.poke_cpu(0xc000, 0x42);
+        m.poke_cpu(0xc010, 0x43);
+        m.poke_cpu(0xff51, 0xc0);
+        m.poke_cpu(0xff55, 0x83);
+        assert_eq!(m.peek(0xff55), 0x02);
+        m.poke_cpu(0xff55, 0);
+        assert_eq!(m.peek(0xff55), 0x80);
+        for _ in 0..114 {
+            m.cycle();
+        }
+        assert_eq!(m.peek(0x8000), 0x42);
+        assert_eq!(m.peek(0x8010), 0);
     }
-    assert_eq!(m.peek(0x8000), 0x42);
-    m.poke_cpu(0xff55, 0x7f);
-    assert_eq!(m.peek(0xff55), 0x82);
 }
 
 #[test]
