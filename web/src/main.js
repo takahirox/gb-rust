@@ -8,6 +8,7 @@ const db = new Store(),
   sound = new Sound(),
   history = new History();
 const picker = $("picker"),
+  guide = $("guide"),
   canvas = document.querySelector("canvas"),
   ctx = canvas.getContext("2d", { alpha: false });
 const now = () => Math.floor(Date.now() / 1000);
@@ -35,7 +36,7 @@ const canPlay = () =>
   !!active &&
   operation !== "foreground" &&
   !picker.open &&
-  !$("guide").matches(":popover-open") &&
+  !guide.matches(":popover-open") &&
   !document.hidden &&
   away === null;
 const input = controls(canPlay);
@@ -366,7 +367,16 @@ picker.onclick = (e) => {
   )
     picker.close();
 };
-$("guide").onbeforetoggle = release;
+guide.onbeforetoggle = release;
+// Keep native pointer dismissal and let Tab continue to the next visible control.
+document.addEventListener("focusin", (e) => {
+  if (
+    guide.matches(":popover-open") &&
+    !guide.contains(e.target) &&
+    e.target.matches(":focus-visible")
+  )
+    guide.hidePopover();
+});
 function choice(button, selected) {
   button.classList.toggle("chosen", selected);
   button.ariaPressed = String(selected);
