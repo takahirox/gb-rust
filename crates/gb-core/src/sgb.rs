@@ -255,7 +255,7 @@ impl Adapter {
             _ => Some(self.pal[self.attrs[y / 8 * 20 + x / 8] as usize][shade as usize]),
         }
     }
-    pub fn border(&self, x: usize, y: usize) -> u16 {
+    pub fn composite(&self, x: usize, y: usize, game: Option<u16>) -> u16 {
         let t = word(&self.map, (y / 8 * 32 + x / 8) * 2) as usize;
         let bit = if t & 0x4000 != 0 { x % 8 } else { 7 - x % 8 };
         let a = (t & 255) * 32 + 2 * (if t & 0x8000 != 0 { 7 - y % 8 } else { y % 8 });
@@ -264,7 +264,7 @@ impl Adapter {
             c |= (((self.tiles[a + d] >> bit) & 1) as usize) << i
         }
         if c == 0 {
-            self.pal[0][0]
+            game.unwrap_or(self.pal[0][0])
         } else {
             word(&self.map, 2048 + ((t >> 10) & 3) * 32 + 2 * c)
         }

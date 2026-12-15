@@ -10,7 +10,7 @@ firmware is required for the workspace, fixture or browser checks.
 
 | Criterion | Procedure and expected result | Observed locally |
 | --- | --- | --- |
-| AC1 | Run the README formatter, strict Clippy, workspace tests, release WASM and runner builds, npm ci, build and git diff checks. Expect clean exits | PASS. 18 Rust tests, both release targets, locked installs, production build and whitespace checks succeeded |
+| AC1 | Run the README formatter, strict Clippy, workspace tests, release WASM and runner builds, npm ci, build and git diff checks. Expect clean exits | PASS. 20 Rust tests, both release targets, locked installs, production build and whitespace checks succeeded |
 | AC2 | Run core tests and the public suite procedure below. Expect applicable signatures and exact RGBA | PASS on pinned inputs. 208 passes, 11 unsupported silicon cases and two exact acid2 comparisons |
 | AC3 | Run `node scripts/check.mjs` and component tests for media geometry, boot mapping, clock, multiplayer and mapper registers | PASS. [Replays](results/replay.txt) and [board matrix](hardware.md#cartridge-matrix) include six self-checking cartridge programs, synthetic boot programs and expected rejection cases |
 | AC4 | Compare replay state bytes, movement, score, audio and final frames across native and WASM | PASS. 15 native paths and seven browser/native pairs. Same final RGBA and full stereo PCM hashes for each pair. Restored continuation repeated identically |

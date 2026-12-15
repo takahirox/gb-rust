@@ -319,10 +319,11 @@ impl Machine {
                 self.restarting = false
             }
         }
+        let palettes = self.palette_mode();
         if self.ppu.tick(
             &mut self.io,
             dots as u16,
-            color,
+            palettes,
             self.model.advanced(),
             self.adapter.as_mut(),
         ) && self.io[85] < 128

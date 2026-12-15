@@ -421,6 +421,54 @@ fn boot_mapping_and_state_identity() {
     assert_eq!(n.audio, pcm);
     assert_eq!(sha(&n.snapshot()), sha(&expected))
 }
+#[test]
+fn compatibility_palettes_survive_firmware_handoff_and_restore() {
+    let mut boot = vec![];
+    let mut write = |port, value| boot.extend([0x3e, value, 0xe0, port]); // LD A,d8 / LDH
+    write(0x4c, 4); // DMG compatibility
+    // Only the shade selected by each monochrome register has a color.
+    for (index, offset, color) in [(0x68, 4, 0x001fu16), (0x6a, 6, 0x03e0), (0x6a, 8, 0x7c00)] {
+        write(index, 0x80 | offset);
+        for byte in color.to_le_bytes() {
+            write(index + 1, byte);
+        }
+    }
+    boot.resize(2304, 0);
+    boot[0xfc..0x100].copy_from_slice(&[0x3e, 1, 0xe0, 0x50]);
+    let mut game = rom(0, 0, 0, 0);
+    game[0x100] = 0x76; // HALT
+    let draw = |m: &mut Machine| {
+        m.poke_cpu(0xff40, 0);
+        m.poke_cpu(0x8000, 0xff); // Color index 1 on the first row of tile 0.
+        m.ppu.oam[..8].copy_from_slice(&[16, 16, 0, 0, 16, 24, 0, 0x10]);
+        m.poke_cpu(0xff47, 2 << 2);
+        m.poke_cpu(0xff48, 3 << 2);
+        m.poke_cpu(0xff49, 0);
+        m.poke_cpu(0xff40, 0x93);
+        m.frame([0; 4]);
+    };
+    for model in [Model::Cgb, Model::Agb] {
+        let mut m = Machine::new(game.clone(), model, boot.clone()).unwrap();
+        m.frame([0; 4]);
+        assert!(!m.mapped && !m.color());
+        draw(&mut m);
+        let image = m.video(false, false);
+        assert_eq!(&image[..4], &[255, 0, 0, 255]); // BG
+        assert_eq!(&image[32..36], &[0, 255, 0, 255]); // OBJ 0
+        assert_eq!(&image[64..68], &[0, 0, 255, 255]); // OBJ 1
+        let mut restored = Machine::new(game.clone(), model, boot.clone()).unwrap();
+        restored.restore(&m.snapshot()).unwrap();
+        assert!(restored.video(false, true) == image);
+        restored.frame([0; 4]);
+        assert!(restored.video(false, false) == image);
+
+        let mut bootless = Machine::new(game.clone(), model, vec![]).unwrap();
+        draw(&mut bootless);
+        assert_eq!(&bootless.video(false, false)[..4], &[85, 85, 85, 255]);
+        assert_eq!(&bootless.video(false, true)[..4], &[55, 98, 74, 255]);
+    }
+}
+
 fn sgb_rom(flag: u8, licensee: u8) -> Vec<u8> {
     let mut r = rom(0, 0, 0, 0);
     r[256] = 0x76; // HALT while the LCD runs.
@@ -526,6 +574,36 @@ fn sgb_freeze_survives_lcd_shutdown_and_tile_transfer() {
 }
 
 #[test]
+fn sgb_border_overlays_only_nonzero_pixels_in_the_game_window() {
+    for model in [Model::Sgb, Model::Sgb2] {
+        let mut m = Machine::new(sgb_rom(3, 0x33), model, vec![]).unwrap();
+        m.poke_cpu(0xff47, 0xe4);
+        for i in 0..256 {
+            m.ppu.vram[0x1800 + i / 20 * 32 + i % 20] = i as u8;
+        }
+        m.ppu.vram[32] = 0x80; // Border tile 1 has one opaque pixel.
+        sgb_packet(|v| m.poke_cpu(0xff00, v), 19, &[0]); // CHR_TRN
+        m.frame([0; 4]);
+        m.ppu.vram[..4096].fill(0);
+        for entry in [0, 5 * 32 + 6] {
+            m.ppu.vram[entry * 2..entry * 2 + 2].copy_from_slice(&[1, 0x10]);
+        }
+        m.ppu.vram[2050] = 31; // Palette 4, color 1 is red.
+        sgb_packet(|v| m.poke_cpu(0xff00, v), 20, &[]); // PCT_TRN
+        m.frame([0; 4]);
+        m.ppu.vram[..2].fill(0xff); // Black game pixels behind the border.
+        m.frame([0; 4]);
+        let bordered = m.video(true, false);
+        let start = (40 * 256 + 48) * 4;
+        assert_eq!(&bordered[..8], &[255, 0, 0, 255, 255, 255, 255, 255]);
+        assert_eq!(&bordered[start..start + 8], &[255, 0, 0, 255, 0, 0, 0, 255]);
+        let game = m.video(false, false);
+        assert_eq!(game.len(), 160 * 144 * 4);
+        assert_eq!(&game[..8], &[0, 0, 0, 255, 0, 0, 0, 255]);
+    }
+}
+
+#[test]
 fn adapter_mask_and_border() {
     let mut s = sgb::Adapter::default();
     let mut data = vec![0; 4096];
@@ -553,7 +631,7 @@ fn adapter_mask_and_border() {
     data[0] = 0;
     data[2050] = 31;
     send(&mut s, 20, 0, &data);
-    assert_eq!(s.border(0, 0), 31);
+    assert_eq!(s.composite(0, 0, None), 31);
     send(&mut s, 23, 1, &data);
     assert_eq!(s.pixel(0, 0, 1), None);
     send(&mut s, 23, 2, &data);

@@ -32,9 +32,12 @@ analog display response, ARM execution and GBA ROMs are outside these modes.
 
 A supplied 256-byte boot program maps $0000–00FF. Color models take 2304
 bytes and additionally map $0200–08FF. Cartridge headers remain visible.
-Writing the disable bit to $FF50 hands control to the cartridge. Size and
-SHA-256 establish mapping and identity. They cannot verify that an arbitrary
-program is functional firmware for a particular revision.
+Writing the disable bit to $FF50 hands control to the cartridge. For DMG
+games on CGB and AGB, BGP, OBP0 and OBP1 then index the firmware's
+[compatibility palettes](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/Power_Up_Sequence.md#compatibility-palettes)
+(BG 0, OBJ 0 and OBJ 1). Bootless play keeps the green or grayscale setting.
+Size and SHA-256 establish mapping and identity. They cannot verify that an
+arbitrary program is functional firmware for a particular revision.
 
 ## Execution
 
@@ -68,9 +71,10 @@ program is functional firmware for a particular revision.
   ATTR_BLK/LIN/DIV/CHR, PAL_SET/TRN, ATTR_SET/TRN, CHR_TRN, PCT_TRN,
   MASK_EN and MLT_REQ. Transfers reconstruct 256 visible tiles from the LCD
   shade signal before masking. This takes one scan instead of reproducing
-  the adapter's multi-frame readout. A 32×28 tile map surrounds the 160×144
-  image at (48,40). Game and border palettes [share one backdrop](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/SGB_Color_Palettes.md)
-  for color zero. Freeze, black and backdrop masks affect the game.
+  the adapter's multi-frame readout. The 32×28 [border map](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/SGB_Command_Border.md)
+  overlays the entire display. Border color zero reveals the game inside
+  the 160×144 window at (48,40) and the [shared backdrop](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/SGB_Color_Palettes.md)
+  outside it. Freeze, black and backdrop masks affect the game.
   Unimplemented commands include SNES sound, code execution, object transfers
   and system menu functions. No SNES CPU, PAL adapter or timing-exact packet
   rejection is emulated.
