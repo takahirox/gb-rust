@@ -1989,11 +1989,20 @@ test("rejected native request falls back, releases holds and keeps long failures
     await geometry(p, 568, 320, full);
     const status = p.locator("#status");
     await expect(status).toContainText("Check backups.");
+    // Exercise End from the top in each layout. Let the keyboard scroll
+    // finish before switching to fullscreen and reflowing the message.
+    await status.evaluate((e) => (e.scrollTop = 0));
     await status.focus();
     await p.keyboard.press("End");
     await expect
-      .poll(() => status.evaluate((e) => e.scrollTop))
-      .toBeGreaterThan(0);
+      .poll(() =>
+        status.evaluate(
+          (e) =>
+            e.scrollTop > 0 &&
+            e.scrollHeight - e.clientHeight - e.scrollTop <= 1,
+        ),
+      )
+      .toBe(true);
   }
   await p.click("#retry");
   await expect(p.locator("#retry")).toBeHidden();

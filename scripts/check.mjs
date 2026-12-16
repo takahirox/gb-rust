@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { gunzipSync } from "node:zlib";
 import "./fixtures.mjs";
 const cli = "target/release/gb-runner",
   path = (id) => "target/fixtures/" + id + ".gb";
@@ -126,3 +127,19 @@ for (const flags of [
 ])
   assert.equal(spawnSync(cli, [path("color"), ...flags]).status, 1);
 console.log("PASS boot mapping and incompatible input assertions");
+
+// Saved by 69fbaed with dmg.gb --model dmg --frames 10 --state-out dmg-v1.gbstate.
+const legacy = gunzipSync(fs.readFileSync("scripts/dmg-v1.gbstate.gz"));
+assert.equal(legacy.subarray(0, 8).toString(), "GBSTATE\x01");
+fs.writeFileSync("target/legacy.gbstate", legacy);
+const resumed = run(
+  "dmg",
+  "--state-in",
+  "target/legacy.gbstate",
+  "--frames",
+  1,
+  "--expect",
+  "f1fefed106c2b0b29db5437c48bd2e3dd6b172f8dab41385fb996e22f1d3b02c",
+);
+assert.match(resumed, /dots=772464 .*peak=[1-9]/);
+console.log("PASS version 1 DMG snapshot continuation");

@@ -347,7 +347,7 @@ fn audio_channels_and_lcd() {
     assert_eq!(m.video(false, false).len(), 92160);
     m.poke_cpu(0xff26, 0);
     m.frame([0; 4]);
-    assert!(m.audio.iter().all(|v| *v == 0))
+    assert!(m.audio[32 * 2..].iter().all(|v| *v == 0))
 }
 #[test]
 fn mapper_boundaries_and_rumble() {
@@ -799,4 +799,128 @@ fn invalid_and_special_media() {
     assert!(ir.ir_out);
     ir.ir_in = true;
     assert_eq!(ir.read(0xa000), 193)
+}
+
+fn pulse(model: Model, frequency: u16) -> Machine {
+    let mut m = Machine::new(rom(0, 0, 0, 0), model, vec![]).unwrap();
+    m.cpu.halted = true;
+    for (addr, value) in [
+        (0xff26, 0),
+        (0xff26, 0x80),
+        (0xff24, 0x77),
+        (0xff25, 0x22),
+        (0xff16, 0x80),
+        (0xff17, 0xd0),
+        (0xff18, frequency as u8),
+        (0xff19, 0x80 | (frequency >> 8) as u8),
+    ] {
+        m.poke_cpu(addr, value);
+    }
+    m
+}
+
+fn measure_pulse(model: Model, frequency: u16) -> (Vec<f64>, f64) {
+    let mut m = pulse(model, frequency);
+    for _ in 0..10 {
+        m.frame([0; 4]);
+    }
+    let mut left = Vec::new();
+    for _ in 0..60 {
+        m.frame([0; 4]);
+        left.extend(m.audio.iter().step_by(2).map(|&v| f64::from(v)));
+    }
+    let count = |frames| frames * DOTS * 48000 / u64::from(model.hz());
+    assert_eq!(left.len() as u64, count(70) - count(10));
+    let mean = left.iter().sum::<f64>() / left.len() as f64;
+    let power = left.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / left.len() as f64;
+    eprintln!("{model:?} {frequency:#x} RMS {:.3}", power.sqrt());
+    (left, power.sqrt())
+}
+
+#[test]
+fn ultrasonic_pulses_are_silent() {
+    let mut worst = 0.0_f64;
+    for model in [Model::Dmg, Model::Cgb] {
+        for freq in [0x7ff, 0x7fe, 0x7fc] {
+            worst = worst.max(measure_pulse(model, freq).1);
+        }
+    }
+    assert!(worst <= 62.0, "peak ultrasonic RMS {worst}");
+}
+
+#[test]
+fn audible_pulse_keeps_level_and_pitch() {
+    for model in [Model::Dmg, Model::Cgb] {
+        let (left, rms) = measure_pulse(model, 0x700);
+        assert!((rms - 6240.0).abs() <= 6240.0 * 0.03);
+        // In one second, the DFT bins are 1 Hz apart. By Parseval, if the
+        // 512 Hz pair holds over half the power, no other bin can be stronger.
+        let (mut re, mut im, mut energy) = (0.0, 0.0, 0.0);
+        for (i, &v) in left[..48000].iter().enumerate() {
+            let angle = std::f64::consts::TAU * 512.0 * i as f64 / 48000.0;
+            re += v * angle.cos();
+            im += v * angle.sin();
+            energy += v * v;
+        }
+        assert!(2.0 * (re * re + im * im) > 0.5 * energy * 48000.0);
+    }
+}
+
+#[test]
+fn restore_mid_pulse_repeats_pcm() {
+    let mut m = pulse(Model::Dmg, 0x700);
+    m.frame([0; 4]);
+    let state = m.snapshot();
+    assert_eq!(&state[..8], b"GBSTATE\x02");
+    let mut restored = machine();
+    restored.restore(&state).unwrap();
+    for _ in 0..3 {
+        m.frame([0; 4]);
+        restored.frame([0; 4]);
+        assert_eq!(restored.audio, m.audio);
+    }
+}
+
+#[test]
+fn full_scale_mix_saturates_then_settles() {
+    // Offset the edge relative to the sample clock so we catch both
+    // the negative and the positive overshoot of the same rising step.
+    for (delay, limit) in [(0, i16::MAX), (12, i16::MIN)] {
+        let mut m = machine();
+        m.cpu.halted = true;
+        for _ in 0..delay {
+            m.cycle();
+        }
+        // Align the first high pulse and wave samples with the 15th noise
+        // shift at dot 3724. The simultaneous step goes from -28800 to +28800.
+        for (addr, value) in [
+            (0xff26, 0),
+            (0xff26, 0x80),
+            (0xff24, 0x77),
+            (0xff25, 0xff),
+            (0xff11, 0xc0),
+            (0xff12, 0xf0),
+            (0xff13, 0x5f),
+            (0xff14, 0x84),
+            (0xff16, 0xc0),
+            (0xff17, 0xf0),
+            (0xff18, 0x5f),
+            (0xff19, 0x84),
+            (0xff30, 0xff),
+            (0xff1a, 0x80),
+            (0xff1c, 0x20),
+            (0xff1d, 0xbd),
+            (0xff1e, 0x80),
+            (0xff21, 0xf0),
+            (0xff22, 0x41),
+            (0xff23, 0x80),
+        ] {
+            m.poke_cpu(addr, value);
+        }
+        m.frame([0; 4]);
+        assert!(m.audio.as_chunks::<2>().0.contains(&[limit; 2]));
+        m.poke_cpu(0xff26, 0);
+        m.frame([0; 4]);
+        assert!(m.audio[32 * 2..].iter().all(|v| *v == 0));
+    }
 }
