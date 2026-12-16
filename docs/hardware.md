@@ -62,9 +62,16 @@ arbitrary program is functional firmware for a particular revision.
   window and object penalties. Rendering at scanline granularity can miss
   mid-line effects. Both acid2 reference images match in the recorded run.
 - [APU](../crates/gb-core/src/apu.rs) clocks duty waves, sweep, wave RAM,
-  noise LFSR, envelopes and lengths. NR50/51 route and scale 48 kHz signed
-  stereo PCM. DMG wave RAM access and model-specific register behavior differ.
-  The mixer omits analog filtering, speaker and enclosure effects.
+  noise LFSR, envelopes and lengths. NR51 routes the four channels and NR50
+  scales each side. Every two dots the [resampler](../crates/gb-core/src/apu/resampler.rs)
+  checks the stereo mix for changes. Each change contributes a band-limited
+  step at its fractional position in the 48 kHz sample clock. A [build script](../crates/gb-core/build.rs)
+  integrates a Blackman-windowed sinc with a 20 kHz cutoff. Native and WASM
+  interpolate the same fixed-point table across 64 phases. The response lasts
+  32 samples with a 16-sample delay. Output saturates to interleaved left/right
+  signed 16-bit PCM. See the [audio measurements](results/apu.md).
+  DMG wave RAM access and model-specific register behavior differ. The mixer
+  omits analog capacitor, speaker and enclosure effects.
 - [SGB](../crates/gb-core/src/sgb.rs) and SGB2 accept commands only when
   the [cartridge header](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/The_Cartridge_Header.md)
   contains $03 at $0146 and $33 at $014B. The adapter decodes JOYP packets, PAL01/23/03/12,

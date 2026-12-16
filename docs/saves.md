@@ -72,15 +72,23 @@ browser profiles and installed apps may use separate or temporary storage.
   Running time uses emulated dots. On native load, automatic resume or
   return from a hidden tab the clock advances by nonnegative elapsed seconds
   unless halted. Manual load and rewind preserve the captured time.
-- **.gbstate** version 1 contains ASCII `GBSTATE`, byte 1, the serialized
-  [Machine](../crates/gb-core/src/lib.rs) in declaration order with bincode
-  1.3.3 fixed-width little-endian encoding, then a SHA-256 trailer covering
-  the header and payload. The schema includes CPU, buses, DMA, serial shift
-  state, timers, input, frame deadline, PPU, APU, SGB transfers and cartridge.
-  It stores ROM and boot digests. It omits the media themselves and already
-  emitted audio and serial logs. Reject mismatched identity, model, version,
-  checksum, component geometry, trailing bytes or size over 512 KiB before
-  replacing the machine. Incompatible schema changes require a new version.
+- **.gbstate** version 2 contains ASCII `GBSTATE`, byte 2, the version 1
+  [Machine](../crates/gb-core/src/lib.rs) payload, the audio filter state and
+  a SHA-256 trailer covering the header and payload. Encoding uses bincode
+  1.3.3 in declaration order with fixed-width little-endian fields. The
+  machine stores CPU, buses, DMA, serial shift state, timers, input, frame
+  deadline, PPU, APU (including sample clock), SGB transfers and cartridge.
+  It stores ROM and boot digests and omits media, emitted audio and serial logs.
+  The filter adds 516 bytes for the last mixer levels (two i16 values)
+  and 32 pending stereo corrections (pairs of i64 values, earliest first).
+  Each pair stores left then right. This preserves PCM across load and rewind.
+
+  Version 1 files have byte 1 and omit the filter extension. They still load
+  with their original sample clock and an empty filter history. The first
+  32 samples can differ from a continuous run while the filter settles.
+  Before replacing the machine, the loader checks the game, firmware, model,
+  version, checksum and component state. It rejects trailing bytes and files
+  over 512 KiB. Incompatible schema changes require a new version.
   Checksums detect corruption and do not authenticate a sender.
 
 ## Playback
