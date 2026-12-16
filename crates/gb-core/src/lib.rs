@@ -200,24 +200,35 @@ impl Machine {
         }
     }
     pub fn snapshot(&self) -> Vec<u8> {
-        let mut bytes = b"GBSTATE\x01".to_vec();
-        bincode::serialize_into(&mut bytes, self).unwrap();
+        let mut bytes = b"GBSTATE\x02".to_vec();
+        bincode::serialize_into(&mut bytes, &(self, &self.apu.resampler)).unwrap();
         bytes.extend(sha(&bytes));
         bytes
     }
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), String> {
         if !(40..=524288).contains(&bytes.len())
-            || &bytes[..8] != b"GBSTATE\x01"
+            || &bytes[..7] != b"GBSTATE"
+            || !matches!(bytes[7], 1 | 2)
             || sha(&bytes[..bytes.len() - 32]) != bytes[bytes.len() - 32..]
         {
             return Err("Invalid state version, checksum or length".into());
         }
-        let mut m: Self = bincode::DefaultOptions::new()
+        let options = bincode::DefaultOptions::new()
             .with_fixint_encoding()
             .with_limit(524288)
-            .reject_trailing_bytes()
-            .deserialize(&bytes[8..bytes.len() - 32])
-            .map_err(|_| "Malformed state")?;
+            .reject_trailing_bytes();
+        let payload = &bytes[8..bytes.len() - 32];
+        let mut m: Self = if bytes[7] == 1 {
+            options.deserialize(payload)
+        } else {
+            options
+                .deserialize(payload)
+                .map(|(mut machine, resampler): (Self, _)| {
+                    machine.apu.resampler = resampler;
+                    machine
+                })
+        }
+        .map_err(|_| "Malformed state")?;
         // Only a mapped CGB/AGB boot ROM can override the header via SYS.
         let firmware_selects_mode = self.model.advanced() && !self.boot.is_empty();
         if m.model != self.model
@@ -231,7 +242,7 @@ impl Machine {
         if m.io.len() != 256
             || m.ram.len() != 32768
             || !m.ppu.valid()
-            || !m.apu.valid()
+            || !m.apu.valid(m.model.hz())
             || m.adapter.is_some() != self.adapter.is_some()
             || m.adapter.as_ref().is_some_and(|s| !s.valid())
             || m.serial_bits > 8

@@ -1,3 +1,4 @@
+mod resampler;
 use super::*;
 #[derive(Default, Serialize, Deserialize)]
 struct Voice {
@@ -28,6 +29,9 @@ pub(crate) struct Apu {
     sample: u32,
     wave_access: bool,
     wave_byte: u8,
+    // Appended separately in snapshot v2 to preserve the v1 machine layout.
+    #[serde(skip)]
+    pub resampler: resampler::Resampler,
 }
 const BASE: [usize; 4] = [0x10, 0x15, 0x1a, 0x1f];
 fn freq(io: &[u8], i: usize) -> u16 {
@@ -363,6 +367,38 @@ impl Apu {
                 self.ch[0].active = false
             }
         }
+        // A wave RAM sample can last just two dots, even at normal CPU
+        // speed. Observe both halves of a four-dot cycle in that case.
+        for _ in 0..dots / 2 {
+            self.resampler.change(self.mix(io), self.sample, hz);
+            self.advance(io, 2);
+            self.sample += 2 * 48000;
+            if self.sample >= hz {
+                self.sample -= hz;
+                self.resampler.emit(out);
+            }
+        }
+    }
+
+    fn mix(&self, io: &[u8]) -> [i16; 2] {
+        let mut stereo = [0; 2];
+        for (i, ch) in self.ch.iter().enumerate() {
+            if ch.active {
+                let v = i16::from(self.level(io, i)) * 2 - 15;
+                if io[37] & (0x10 << i) != 0 {
+                    stereo[0] += v;
+                }
+                if io[37] & (1 << i) != 0 {
+                    stereo[1] += v;
+                }
+            }
+        }
+        stereo[0] *= (1 + i16::from((io[36] >> 4) & 7)) * 60;
+        stereo[1] *= (1 + i16::from(io[36] & 7)) * 60;
+        stereo
+    }
+
+    fn advance(&mut self, io: &[u8], dots: u32) {
         self.wave_access = false;
         for (i, ch) in self.ch.iter_mut().enumerate() {
             if !ch.active {
@@ -398,27 +434,12 @@ impl Apu {
             }
             ch.period -= left
         }
-        self.sample += dots * 48000;
-        if self.sample >= hz {
-            self.sample -= hz;
-            if out.len() >= 96000 {
-                return;
-            }
-            for side in [4, 0] {
-                let mut sum = 0;
-                for i in 0..4 {
-                    if self.ch[i].active && io[37] & (1 << (side + i)) != 0 {
-                        sum += self.level(io, i) as i16 * 2 - 15
-                    }
-                }
-                out.push(sum * (1 + ((io[36] >> side) & 7) as i16) * 60)
-            }
-        }
     }
-    pub fn valid(&self) -> bool {
+    pub fn valid(&self, hz: u32) -> bool {
         self.step < 8
             && self.shadow < 2048
-            && self.sample < 4295455
+            && self.sample < hz
+            && self.resampler.valid()
             && self
                 .ch
                 .iter()
