@@ -108,6 +108,10 @@ export function controls(enabled) {
       if (e.pointerType !== "touch") return;
       const node = action(e);
       contacts.delete(e.pointerId);
+      // A second finger can suppress the first finger's click, even if
+      // the second finger lifts before the first one.
+      if (!e.isPrimary)
+        for (const contact of contacts.values()) contact.multitouch = true;
       if (!node) {
         // Preserve a deliberate tap on the library dialog backdrop.
         if (e.target.id === "picker") contacts.set(e.pointerId, { node: null });
@@ -115,7 +119,7 @@ export function controls(enabled) {
       }
       const rect = node.getBoundingClientRect();
       if (!inside(rect, e)) return reject(e);
-      contacts.set(e.pointerId, { node, rect });
+      contacts.set(e.pointerId, { node, rect, multitouch: !e.isPrimary });
     },
     true,
   );
@@ -135,17 +139,19 @@ export function controls(enabled) {
       const contact = contacts.get(e.pointerId);
       if (!contact) return;
       const { node, rect } = contact;
-      // Drop contacts that produce no compatibility click (e.g. multitouch).
+      if (node) {
+        if (!inside(rect, e) || !valid(node, rect))
+          return contacts.delete(e.pointerId);
+        if (contact.multitouch && node.matches("#save,#load,#more,#full")) {
+          // Consume the contact first so any native click is rejected below.
+          contacts.delete(e.pointerId);
+          return node.click();
+        }
+      }
+      // Drop contacts that produce no compatibility click.
       setTimeout(() => {
         if (contacts.get(e.pointerId) === contact) contacts.delete(e.pointerId);
       }, 800);
-      if (!node) return;
-      if (!inside(rect, e) || !valid(node, rect)) contacts.delete(e.pointerId);
-      // Non-primary fingers don't reliably generate compatibility clicks.
-      else if (!e.isPrimary && node.matches("#save,#load,#more,#full")) {
-        contacts.delete(e.pointerId);
-        node.click();
-      }
     },
     true,
   );

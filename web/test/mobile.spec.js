@@ -113,6 +113,76 @@ test("wide D-pad contacts start diagonally in all four corners and slide to vert
   await touch("touchEnd");
 });
 
+for (const toolFirst of [true, false]) {
+  test(`multitouch tools activate once with A pressed ${toolFirst ? "second" : "first"}`, async ({
+    page: p,
+  }) => {
+    await p.addInitScript(
+      () => (Element.prototype.requestFullscreen = undefined),
+    );
+    const touch = await play(p);
+    await p.evaluate(() => {
+      window.activations = [];
+      for (const id of ["save", "load", "more", "full"])
+        document.getElementById(id).addEventListener("click", () => {
+          window.activations.push(id);
+        });
+    });
+    const mask = () => p.evaluate(() => window.mask);
+    for (const id of ["save", "load", "more", "full"]) {
+      const tool = await point(p, "#" + id, toolFirst ? 1 : 2);
+      const a = await point(p, '[data-key="16"]', toolFirst ? 2 : 1);
+      const [first, second] = toolFirst ? [tool, a] : [a, tool];
+      await touch("touchStart", first);
+      await touch("touchStart", first, second);
+      await expect.poll(mask).toBe(16);
+      await touch("touchEnd", tool);
+      if (id === "save") {
+        await expect(p.locator("#load")).toBeEnabled();
+        await expect(p.locator("#target")).not.toHaveText("New state");
+        expect(await selectedSnapshot(p)).toMatch(/^[a-f0-9]{64}$/);
+        await expect(p.locator('[data-key="16"]')).toHaveClass(/pressed/);
+        await expect.poll(mask).toBe(16);
+      } else if (id === "load")
+        await expect(p.locator("#status")).toHaveText("State loaded");
+      else if (id === "more") await expect(p.locator("#menu")).toBeVisible();
+      else await expect(p.locator("body")).toHaveClass(/immersive/);
+      await touch("touchEnd");
+      if (id === "more") await p.tap("#done");
+      await expect.poll(mask).toBe(0);
+    }
+    expect(await p.evaluate(() => window.activations)).toEqual([
+      "save",
+      "load",
+      "more",
+      "full",
+    ]);
+  });
+}
+
+test("multitouch Save rejects canceled, out-of-bounds and stale releases", async ({
+  page: p,
+}) => {
+  const touch = await play(p);
+  const save = await point(p, "#save", 1);
+  const a = await point(p, '[data-key="16"]', 2);
+  await touch("touchStart", save, a);
+  await touch("touchCancel");
+  await touch("touchStart", save, a);
+  await touch("touchMove", { ...save, y: save.y + 80 }, a);
+  await touch("touchMove", save, a);
+  await touch("touchEnd", save);
+  await expect(p.locator('[data-key="16"]')).toHaveClass(/pressed/);
+  await touch("touchEnd");
+  await touch("touchStart", save, a);
+  await p.click("#more");
+  await touch("touchEnd");
+  await expect(p.locator("#done")).toBeFocused();
+  await p.tap("#done");
+  await expect(p.locator("#load")).toBeDisabled();
+  await expect(p.locator("#target")).toHaveText("New state");
+});
+
 for (const style of modes) {
   test(
     style +
@@ -738,9 +808,25 @@ test("a pending open warning leaves Save, Load and library errors visible", asyn
   await p.tap("#more");
   await expect(p.locator("#status")).toContainText("truncated.gb");
   await expect(p.locator("#status")).toContainText("Storage write aborted");
+  await p.tap("#done");
+  await abortNextWrite(p, "auto");
+  await p.tap("#play");
+  await expect(p.locator("#status")).toContainText("Checkpoint failed");
+  await p.tap("#open");
+  p.once("dialog", (d) => d.accept());
+  await p.getByText("Remove", { exact: true }).tap();
+  await expect(p.locator("#items .line")).toHaveCount(0);
+  await expect(p.locator("#tryOpen")).toBeVisible();
+  await p.tap("#close");
+  await p.tap("#more");
+  await expect(p.locator("#status")).not.toContainText("Remove failed");
+  await expect(p.locator("#status")).toContainText("truncated.gb");
+  await expect(p.locator("#status")).toContainText("Checkpoint failed");
+  await expect(p.locator("#retry")).toHaveText("Retry open");
+  await expect(p.locator("#retryCheckpoint")).toBeVisible();
 });
 
-async function abortRemoval(p) {
+async function abortRemoval(p, parent = p) {
   await p.evaluate(() => {
     const remove = IDBObjectStore.prototype.delete;
     IDBObjectStore.prototype.delete = function (key) {
@@ -754,9 +840,55 @@ async function abortRemoval(p) {
     };
   });
   p.once("dialog", (d) => d.accept());
-  await p.getByText("Remove", { exact: true }).tap();
-  await expect(p.locator("#status")).toContainText("Storage write aborted");
+  await parent.getByText("Remove", { exact: true }).tap();
+  await expect(p.locator("#status")).toContainText(
+    "Remove failed. Storage write aborted",
+  );
 }
+
+test("an aborted removal warning clears only after deleting the same game", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#open");
+  await p.locator("#items input").setInputFiles("../target/fixtures/color.gb");
+  await expect(p.locator("#picker")).toBeHidden();
+  const { hash } = await checkpoint(p);
+  await p.tap("#open");
+  const rows = p.locator("#items .line");
+  const color = rows.filter({ hasText: "color.gb" });
+  await abortRemoval(p, color);
+  p.once("dialog", (d) => d.accept());
+  await rows.filter({ hasText: "dmg.gb" }).getByText("Remove").tap();
+  await expect(rows).toHaveCount(1);
+  await expect(color).toBeVisible();
+  await expect(p.locator("#error")).toContainText("Remove failed");
+  await expect(p.locator("#more")).toHaveText("More!");
+  expect((await checkpoint(p)).hash).toBe(hash);
+  p.once("dialog", (d) => d.accept());
+  await color.getByText("Remove").tap();
+  await expect(rows).toHaveCount(0);
+  await expect(p.locator("#error")).toBeEmpty();
+  expect(
+    await p.evaluate(async (hash) => {
+      const { Store } = await import("./storage.js");
+      const db = new Store();
+      await db.open();
+      const removed =
+        !db.meta.library[hash] &&
+        !db.meta.last &&
+        !(await db.get("rom/" + hash)) &&
+        !(await db.get("auto"));
+      db.db.close();
+      return removed;
+    }, hash),
+  ).toBe(true);
+  await p.tap("#close");
+  await expect(p.locator("#more")).toHaveText("More");
+  await p.tap("#more");
+  await expect(p.locator("#status")).toBeEmpty();
+  await expect(p.locator("#retry")).toBeHidden();
+});
 
 test("only committing removal of the failed ROM retires its open retry", async ({
   page: p,
@@ -812,12 +944,12 @@ test("only committing removal of the failed ROM retires its open retry", async (
   await row.getByText("Remove").tap();
   await expect(row).toHaveCount(0);
   await expect(p.locator("#tryOpen")).toBeHidden();
-  await expect(p.locator("#error")).not.toContainText("ROM read failed");
+  await expect(p.locator("#error")).toBeEmpty();
   await p.tap("#close");
   await p.tap("#more");
   await expect(p.locator("#status")).not.toContainText("ROM read failed");
-  await expect(p.locator("#status")).toContainText("Storage write aborted");
-  await expect(p.locator("#retry")).toHaveText("Retry checkpoint");
+  await expect(p.locator("#status")).not.toContainText("Storage write aborted");
+  await expect(p.locator("#retry")).toBeHidden();
   await expect(p.locator("#status")).toContainText(
     "temporary state read error",
   );
