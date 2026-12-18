@@ -268,18 +268,28 @@ async function write(meta, changes = [], action = "Save") {
   try {
     await db.write(meta, changes);
   } catch (e) {
-    failure = { error: e, message: action + " failed. " + e.message };
+    // Load owns its entire staged transaction, including recovery.
+    if (action !== "Load")
+      failure = { action, error: e, message: action + " failed. " + e.message };
     throw e;
   }
+  // Only a new checkpoint resolves a failed flush. Keep unrelated warnings.
+  const recovered =
+    failure?.action === "Checkpoint" &&
+    (action === "Checkpoint" || action === "Load");
+  if (recovered) failure = null;
   // Only a committed change of target or slot contents invalidates Retry.
-  if (
+  const replaced =
     pendingLoad &&
     (profile(game()).target !== pendingLoad.target ||
-      changes.some(([key]) => key === "state/" + pendingLoad.target))
-  ) {
-    pendingLoad = null;
+      changes.some(([key]) => key === "state/" + pendingLoad.target));
+  if (replaced) pendingLoad = null;
+  if (
+    recovered ||
+    replaced ||
+    (!failure && !pendingOpen && !pendingLoad && !menu.open)
+  )
     say();
-  } else if (!failure && !pendingOpen && !pendingLoad && !menu.open) say();
 }
 function checkpoint(
   meta,
@@ -313,7 +323,7 @@ async function flush(play = playing) {
   // Frames played during the write belong to the next checkpoint.
   dirty = false;
   try {
-    await write(meta, changes);
+    await write(meta, changes, "Checkpoint");
   } catch (e) {
     dirty = true;
     throw e;
@@ -836,14 +846,14 @@ async function loadState() {
     const bytes = await db.required("state/" + target);
     core.stage(active.rom, game().model, active.boot);
     core.restore(bytes, true);
+    const meta = structuredClone(db.meta),
+      changes = [];
+    checkpoint(meta, changes, active, true);
+    await write(meta, changes, "Load");
   } catch (e) {
     pendingLoad = { target, error: e, message: "Load failed. " + e.message };
     throw e;
   }
-  const meta = structuredClone(db.meta),
-    changes = [];
-  checkpoint(meta, changes, active, true);
-  await write(meta, changes);
   core.commit();
   history.clear();
   pendingLoad = null;

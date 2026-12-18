@@ -665,6 +665,41 @@ async function checkpoint(p) {
   });
 }
 
+async function abortNextCheckpoint(p) {
+  await p.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (data, key) {
+      const request = put.call(this, data, key);
+      if (key === "auto") {
+        IDBObjectStore.prototype.put = put;
+        request.onsuccess = () => this.transaction.abort();
+      }
+      return request;
+    };
+  });
+}
+
+test("successful Pause and Play resume periodic checkpoints without Retry", async ({
+  page: p,
+}) => {
+  await play(p);
+  await abortNextCheckpoint(p);
+  await p.tap("#play");
+  await expect(p.locator("#status")).toContainText("Storage write aborted");
+  await expect(p.locator("#play")).toHaveText("Pause");
+  await expect(p.locator("#more")).toHaveText("More!");
+  await p.tap("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await expect(p.locator("#more")).toHaveText("More");
+  await expect(p.locator("#status")).not.toContainText("Storage write aborted");
+  await p.tap("#play");
+  await expect(p.locator("#play")).toHaveText("Pause");
+  const resumed = await checkpoint(p);
+  await expect
+    .poll(async () => (await checkpoint(p)).token, { timeout: 8000 })
+    .not.toBe(resumed.token);
+});
+
 async function failSelection(p) {
   await play(p);
   await p.tap("#open");
@@ -880,13 +915,8 @@ async function failLoad(p) {
   await expect(p.locator("#more")).toHaveText("More!");
 }
 
-test("failed Load survives notifications and autosaves until the selected state is retried", async ({
-  page: p,
-}) => {
-  await play(p);
-  await p.tap("#save");
-  await expect(p.locator("#load")).toBeEnabled();
-  const saved = await p.evaluate(async () => {
+async function selectedSnapshot(p) {
+  return p.evaluate(async () => {
     const { Store, identify } = await import("./storage.js");
     const db = new Store();
     await db.open();
@@ -895,6 +925,15 @@ test("failed Load survives notifications and autosaves until the selected state 
     db.db.close();
     return identify(bytes);
   });
+}
+
+test("failed Load survives notifications and autosaves until the selected state is retried", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  const saved = await selectedSnapshot(p);
   await failLoad(p);
   await p.tap("#mute");
   const before = await checkpoint(p);
@@ -916,15 +955,59 @@ test("failed Load survives notifications and autosaves until the selected state 
   expect((await checkpoint(p)).snapshot).toBe(saved);
 });
 
-test("queued Load retry cannot restore a replacement in the same slot", async ({
+async function abortLoad(p) {
+  await abortNextCheckpoint(p);
+  await p.tap("#load");
+  await expect(p.locator("#status")).toHaveText(
+    "Load failed. Storage write aborted",
+  );
+  await expect(p.locator("#more")).toHaveText("More!");
+}
+
+test("aborted Load keeps paused progress until Retry load commits the selected snapshot", async ({
   page: p,
 }) => {
   await play(p);
   await p.tap("#save");
   await expect(p.locator("#load")).toBeEnabled();
+  const saved = await selectedSnapshot(p);
+  await frame(p);
   await p.tap("#play");
   await expect(p.locator("#play")).toHaveText("Play");
-  await failLoad(p);
+  const before = await checkpoint(p);
+  expect(before.snapshot).not.toBe(saved);
+  await abortLoad(p);
+  expect(await checkpoint(p)).toEqual(before);
+  // A later flush failure and recovery must leave the Load request intact.
+  await abortNextCheckpoint(p);
+  await p.tap("#play");
+  await expect(p.locator("#status")).toContainText("Checkpoint failed");
+  await p.tap("#mute");
+  await expect
+    .poll(async () => (await checkpoint(p)).token)
+    .not.toBe(before.token);
+  expect((await checkpoint(p)).snapshot).toBe(before.snapshot);
+  await p.tap("#more");
+  await expect(p.locator("#status")).toHaveText(
+    "Load failed. Storage write aborted",
+  );
+  await expect(p.locator("#retry")).toBeHidden();
+  await expect(p.locator("#retryLoad")).toBeFocused();
+  await p.tap("#retryLoad");
+  await expect(p.locator("#status")).toHaveText("State loaded");
+  await expect(p.locator("#done")).toBeFocused();
+  await expect(p.locator("#more")).toHaveText("More");
+  await expect(p.locator("#play")).toHaveText("Play");
+  expect((await checkpoint(p)).snapshot).toBe(saved);
+});
+
+async function checkQueuedLoadRetry(p, fail) {
+  await play(p);
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await p.tap("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await fail(p);
   await resize(p, 480, 232);
   await p.tap("#more");
   const before = await checkpoint(p);
@@ -954,7 +1037,15 @@ test("queued Load retry cannot restore a replacement in the same slot", async ({
   await expect(p.locator("#done")).toBeFocused();
   await expect(p.locator("#more")).toHaveText("More");
   expect(await checkpoint(p)).toEqual(before);
-});
+}
+
+for (const [failure, fail] of [
+  ["read", failLoad],
+  ["write", abortLoad],
+])
+  test(`queued Load retry after a failed ${failure} cannot restore a replacement in the same slot`, async ({
+    page: p,
+  }) => checkQueuedLoadRetry(p, fail));
 
 for (const record of ["rom/", "native/", "auto"])
   test(`failed ${record} read is recoverable without replacing the stored session`, async ({
