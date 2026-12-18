@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { PNG } from "pngjs";
 const read = (f) => fs.readFileSync("dist/" + f);
 const expected =
-  "app.webmanifest apple.png controls.js gb.wasm icon-192.png icon-512.png index.html machine.js main.js maskable.png storage.js style.css sw.js".split(
+  "app.webmanifest apple.png controls.js gb.wasm icon-192.png icon-512.png index.html layout.js machine.js main.js maskable.png storage.js style.css sw.js".split(
     " ",
   );
 assert.deepEqual(fs.readdirSync("dist").sort(), expected);

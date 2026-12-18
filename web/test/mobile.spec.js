@@ -1,0 +1,842 @@
+import { test, expect } from "@playwright/test";
+import { joystickMask } from "../src/controls.js";
+import fs from "node:fs";
+import { gunzipSync } from "node:zlib";
+
+test.use({
+  hasTouch: true,
+  isMobile: true,
+  viewport: { width: 844, height: 390 },
+});
+const modes = ["dpad", "fixed", "floating"];
+const frame = (p) =>
+  p.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+const box = (p, selector) => p.locator(selector).boundingBox();
+async function point(p, selector, id) {
+  const r = await box(p, selector);
+  return { id, x: r.x + r.width / 2, y: r.y + r.height / 2 };
+}
+async function play(p) {
+  p.on("pageerror", (e) => {
+    throw e;
+  });
+  await p.goto("./");
+  await p.tap("#launch");
+  await p.locator("#items input").setInputFiles("../target/fixtures/dmg.gb");
+  await expect(p.locator("#picker")).toBeHidden();
+  await expect(p.locator("#play")).toHaveText("Pause");
+  await p.evaluate(async () => {
+    const { History } = await import("./machine.js");
+    const record = History.prototype.record;
+    History.prototype.record = function (core, pads) {
+      window.mask = pads;
+      return record.call(this, core, pads);
+    };
+  });
+  const session = await p.context().newCDPSession(p);
+  return (type, ...touchPoints) =>
+    session.send("Input.dispatchTouchEvent", { type, touchPoints });
+}
+async function mode(p, value) {
+  await p.tap("#more");
+  await p.selectOption("#directional", value);
+  await p.tap("#done");
+  await expect(p.locator("#directions")).toHaveAttribute("data-input", value);
+  await frame(p);
+}
+async function resize(p, width, height) {
+  await p.setViewportSize({ width, height });
+  await frame(p);
+}
+test("eight digital sectors, both thresholds and bidirectional angular hysteresis", () => {
+  expect(joystickMask(0, 0)).toBe(0);
+  expect(joystickMask(11.99, 0)).toBe(0);
+  expect(joystickMask(12, 0)).toBe(1);
+  expect(joystickMask(8, 0, 1)).toBe(1);
+  expect(joystickMask(7.99, 0, 1)).toBe(0);
+  const directions = [1, 9, 8, 10, 2, 6, 4, 5];
+  for (const [i, mask] of directions.entries()) {
+    const move = (offset, last) => {
+      const a = ((45 * i + offset) * Math.PI) / 180;
+      return joystickMask(30 * Math.cos(a), 30 * Math.sin(a), last);
+    };
+    expect(move(0)).toBe(mask);
+    expect(move(180, mask)).toBe(directions[(i + 4) % 8]);
+    for (const sign of [-1, 1]) {
+      const neighbor = directions[(i + sign + 8) % 8];
+      expect(move(sign * 22.49)).toBe(mask);
+      expect(move(sign * 22.51)).toBe(neighbor);
+      expect(move(sign * 27.49, mask)).toBe(mask);
+      expect(move(sign * 27.51, mask)).toBe(neighbor);
+    }
+  }
+});
+
+for (const style of modes) {
+  test(
+    style +
+      " keeps independent holds through Save, failure and outside movement",
+    async ({ page: p }) => {
+      const touch = await play(p);
+      await expect(p.locator("#directional")).toHaveValue("dpad");
+      await mode(p, style);
+      const origin = await point(p, "#directions", 1),
+        a = await point(p, '[data-key="16"]', 2),
+        fast = await point(p, "#fast", 3),
+        save = await point(p, "#save", 4);
+      const right = { ...origin, x: origin.x + 42 };
+      await touch("touchStart", origin, a, fast);
+      await touch("touchMove", right, a, fast);
+      const mask = () => p.evaluate(() => window.mask);
+      await expect.poll(mask).toBe(17);
+      await touch("touchStart", right, a, fast, save);
+      await touch("touchEnd", save);
+      await expect(p.locator("#load")).toBeEnabled();
+      await expect(p.locator("#fast")).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(mask).toBe(17);
+      const state = () =>
+        p.evaluate(async () => {
+          const { Store, identify } = await import("./storage.js");
+          const db = new Store();
+          await db.open();
+          const { hash } = db.meta.last;
+          const [profile] = db.meta.games[hash].profiles;
+          const bytes = await db.required("state/" + profile.target);
+          db.db.close();
+          return [profile.target, await identify(bytes), bytes[7]];
+        });
+      const first = await state();
+      expect(first[2]).toBe(2);
+      const outside = { ...origin, x: origin.x + 180, y: origin.y - 110 };
+      await touch("touchMove", outside, a, fast);
+      await expect.poll(mask).toBe(21);
+      if (style !== "dpad") {
+        const knob = await box(p, "#stick i"),
+          pad = await box(p, "#directions");
+        expect(knob.x + knob.width).toBeLessThanOrEqual(pad.x + pad.width);
+        expect(knob.y).toBeGreaterThanOrEqual(pad.y);
+      }
+      await p.evaluate(() => {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (...args) {
+          if (args[1].startsWith("state/")) {
+            IDBObjectStore.prototype.put = put;
+            throw Error("quota");
+          }
+          return put.apply(this, args);
+        };
+      });
+      await p.click("#save");
+      await expect(p.locator("#more")).toHaveText("More!");
+      expect(await state()).toEqual(first);
+      await expect(p.locator("#fast")).toHaveClass(/pressed/);
+      await touch("touchMove", { ...origin, x: origin.x - 50 }, a, fast);
+      await expect.poll(mask).toBe(18);
+      await touch("touchEnd", fast);
+      await expect(p.locator("#fast")).not.toHaveClass(/pressed/);
+      await expect.poll(mask).toBe(18);
+      await p.click("#more");
+      await expect(p.locator(".pressed")).toHaveCount(0);
+      await touch("touchEnd");
+      await expect(p.locator("#retry")).toBeFocused();
+      await p.tap("#retry");
+      await expect(p.locator("#done")).toBeFocused();
+      expect(await state()).toEqual(first);
+      await p.tap("#done");
+      await p.tap("#save");
+      await expect(p.locator("#status")).toHaveText("State saved");
+      const second = await state();
+      expect(second[0]).toBe(first[0]);
+      expect(second[1]).not.toBe(first[1]);
+      await expect(p.locator("#play")).toHaveText("Pause");
+    },
+  );
+
+  test(
+    style + " rejects wide stray touches and stale gestures after inset shifts",
+    async ({ page: p }) => {
+      const touch = await play(p);
+      await mode(p, style);
+      const radius = { radiusX: 14, radiusY: 14 };
+      for (const selector of [
+        "#start",
+        "#select",
+        "#save",
+        "#load",
+        "#fast",
+        "#back",
+        "#more",
+      ]) {
+        const center = await point(p, selector, 1);
+        const r = await box(p, selector);
+        const edge = { ...center, ...radius, y: r.y - 2 };
+        await touch("touchStart", edge);
+        await expect(p.locator(selector)).not.toHaveClass(/pressed/);
+        await touch("touchMove", center);
+        await touch("touchEnd");
+        await expect(p.locator("#menu")).toBeHidden();
+        await expect(p.locator("#load")).toBeDisabled();
+      }
+      for (const id of ["#select", "#start"]) {
+        await touch("touchStart", await point(p, id, 1));
+        await expect(p.locator(id)).toHaveClass(/pressed/);
+        await touch("touchEnd");
+      }
+      const insets = (left) =>
+        p.evaluate((left) => {
+          const s = document.documentElement.style;
+          s.setProperty("--left", left + "px");
+          s.setProperty("--right", 40 - left + "px");
+        }, left);
+      await insets(40);
+      await frame(p);
+      const r = await box(p, "#directions");
+      const edge = { x: r.x + r.width / 2, y: r.y + 5, id: 1, ...radius };
+      await touch("touchStart", edge);
+      if (style === "floating")
+        await expect(p.locator(".pressed")).toHaveCount(0);
+      else await expect(p.locator('[data-key="4"]')).toHaveClass(/pressed/);
+      await touch("touchMove", { ...edge, y: edge.y + 112 });
+      await expect(p.locator('[data-key="8"]')).toHaveClass(/pressed/);
+      await insets(0);
+      await expect(p.locator(".pressed")).toHaveCount(0);
+      await touch("touchMove", await point(p, "#select", 1));
+      await touch("touchEnd");
+      await expect(p.locator(".pressed")).toHaveCount(0);
+      await expect(p.locator("#load")).toBeDisabled();
+      await expect(p.locator("#directions")).not.toHaveClass(/engaged/);
+      const center = await point(p, "#directions", 1);
+      await touch("touchStart", center);
+      await touch("touchMove", { ...center, x: center.x + 44 });
+      await expect(p.locator('[data-key="1"]')).toHaveClass(/pressed/);
+      await resize(p, 390, 844);
+      await touch("touchMove", await point(p, "#start", 1));
+      await expect(p.locator(".pressed")).toHaveCount(0);
+      await touch("touchCancel");
+    },
+  );
+}
+
+test("safe picture, row budgets, side assignment and actual system clearances", async ({
+  page: p,
+}) => {
+  await p.addInitScript(
+    () => (Element.prototype.requestFullscreen = undefined),
+  );
+  await play(p);
+  const sizes = [
+    [390, 844],
+    [375, 812],
+    [360, 640],
+    [320, 568],
+    [844, 390],
+    [812, 375],
+    [667, 375],
+    [640, 360],
+    [568, 320],
+    [500, 320],
+    [640, 300],
+    [480, 240],
+    [1024, 768],
+    [844, 390, 44, 0, 12, 18],
+    [640, 300, 16, 8, 16, 12],
+    [480, 240, 10, 0, 10, 8],
+  ];
+  for (const h of [
+    200, 211, 212, 239, 241, 251, 252, 253, 255, 256, 259, 260, 287, 288, 299,
+    300, 319, 321, 347, 348,
+  ])
+    sizes.push([620, h]);
+  for (const hidden of [false, true]) {
+    if (hidden) {
+      await p.tap("#more");
+      await p.tap("#togglePads");
+    }
+    for (const [
+      i,
+      [width, height, left = 0, top = 0, right = 0, bottom = 0],
+    ] of sizes.entries()) {
+      await p.evaluate(
+        (insets) => {
+          for (const [k, v] of Object.entries(insets))
+            document.documentElement.style.setProperty("--" + k, v + "px");
+        },
+        { left, top, right, bottom },
+      );
+      await resize(p, width, height);
+      const w = width - left - right,
+        h = height - top - bottom;
+      const shapes = await p.evaluate(() => {
+        const result = {};
+        for (const e of document.querySelectorAll(
+          "canvas,.side button,.side input,.side select,#directions",
+        )) {
+          if (e.parentElement.id === "directions") continue;
+          const r = e.getBoundingClientRect();
+          if (r.width) result[e.id || e.dataset.key || "video"] = r.toJSON();
+        }
+        return result;
+      });
+      const context = JSON.stringify({ width, height, hidden, left });
+      expect(await p.evaluate(() => scrollY), context).toBe(0);
+      const picture = shapes.video;
+      expect(picture.width, context).toBeCloseTo(
+        w > h
+          ? Math.min((h * 10) / 9, w - (hidden ? 172 : w < 500 ? 264 : 280))
+          : w,
+        1,
+      );
+      expect(picture.x + picture.width / 2).toBeCloseTo(left + w / 2, 1);
+      for (const key of ["full", "more", "back", "fast"])
+        expect(shapes[key], context + key).toBeDefined();
+      if (h >= 240)
+        for (const key of ["save", "load"])
+          expect(shapes[key], context + key).toBeDefined();
+      if (width === 844 && !left)
+        for (const key of ["states", "profiles", "volume", "mute", "speed"])
+          expect(shapes[key]).toBeDefined();
+      for (const [key, r] of Object.entries(shapes)) {
+        expect(
+          Math.min(r.width, r.height),
+          context + key,
+        ).toBeGreaterThanOrEqual(44);
+        expect(r.x).toBeGreaterThanOrEqual(left - 0.1);
+        expect(r.right, context + key).toBeLessThanOrEqual(width - right + 0.1);
+        expect(r.y, context + key).toBeGreaterThanOrEqual(top - 0.1);
+        expect(r.bottom, context + key).toBeLessThanOrEqual(
+          height - bottom + 0.1,
+        );
+        for (const [other, b] of Object.entries(shapes)) {
+          if (key >= other) continue;
+          const separation = Math.max(
+            r.x - b.right,
+            b.x - r.right,
+            r.y - b.bottom,
+            b.y - r.bottom,
+          );
+          expect(
+            separation,
+            context + key + " / " + other,
+          ).toBeGreaterThanOrEqual(-0.1);
+          if (
+            [key, other].some((k) => ["start", "select"].includes(k)) &&
+            ![key, other].includes("video")
+          )
+            expect(
+              separation,
+              context + key + " / " + other,
+            ).toBeGreaterThanOrEqual(h >= 320 && w > h ? 20 : 12);
+        }
+        if (
+          [
+            "select",
+            "directions",
+            "save",
+            "load",
+            "profiles",
+            "states",
+          ].includes(key)
+        )
+          expect(r.right).toBeLessThanOrEqual(left + w / 2);
+        if (
+          [
+            "start",
+            "16",
+            "32",
+            "back",
+            "fast",
+            "speed",
+            "mute",
+            "volume",
+            "full",
+            "more",
+          ].includes(key)
+        )
+          expect(r.x).toBeGreaterThanOrEqual(left + w / 2);
+      }
+      expect(!!shapes.directions).toBe(!hidden);
+      if (i < 16) {
+        await p.tap("#full");
+        await frame(p);
+        expect(
+          await p.evaluate(() => document.body.classList.contains("immersive")),
+        ).toBe(true);
+        for (const [id, r] of Object.entries(shapes)) {
+          const current = await box(
+            p,
+            id === "video"
+              ? "canvas"
+              : Number(id)
+                ? '[data-key="' + id + '"]'
+                : "#" + id,
+          );
+          expect(current, context + id).toEqual({
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+          });
+        }
+        await p.tap("#full");
+      }
+    }
+  }
+});
+
+test("early capture loss, two Speed fingers and release over a newly opened dialog", async ({
+  page: p,
+}) => {
+  const touch = await play(p);
+  await p.evaluate(() => {
+    window.ids = [];
+    document.addEventListener(
+      "pointerdown",
+      (e) => window.ids.push(e.pointerId),
+      true,
+    );
+  });
+  const a = await point(p, "#fast", 1),
+    b = { ...a, id: 2, x: a.x + 5 },
+    d = await point(p, '[data-key="1"]', 3);
+  await touch("touchStart", a, b, d);
+  await expect(p.locator(".pressed")).toHaveCount(2);
+  await p.evaluate(() =>
+    document.getElementById("fast").releasePointerCapture(window.ids[0]),
+  );
+  await touch("touchEnd", b);
+  await expect(p.locator("#fast")).not.toHaveClass(/pressed/);
+  await expect(p.locator('[data-key="1"]')).toHaveClass(/pressed/);
+  await p.click("#more");
+  await touch("touchEnd");
+  await expect(p.locator("#done")).toBeFocused();
+  await p.keyboard.press("ArrowRight");
+  await expect(p.locator(".pressed")).toHaveCount(0);
+  await p.keyboard.press("Escape");
+  await expect(p.locator("#more")).toBeFocused();
+  await touch("touchStart", a, b);
+  await touch("touchEnd", a);
+  await expect(p.locator("#fast")).toHaveClass(/pressed/);
+  await touch("touchCancel");
+  await expect(p.locator(".pressed")).toHaveCount(0);
+});
+
+test("More, Settings and offline reload share just one pad preference", async ({
+  page: p,
+  context,
+}) => {
+  await play(p);
+  await p.evaluate(() => navigator.serviceWorker.ready);
+  await p.tap("#settings");
+  await expect(p.locator("#directional option")).toHaveText([
+    "D-pad",
+    "Fixed joystick",
+    "Floating joystick",
+  ]);
+  await p.selectOption("#directional", "fixed");
+  await p.tap("#close");
+  await p.evaluate(() => scrollTo(0, 0));
+  await p.tap("#full");
+  await expect
+    .poll(() => p.evaluate(() => !!document.fullscreenElement))
+    .toBe(true);
+  await p.tap("#more");
+  await expect(p.locator("#directional")).toHaveValue("fixed");
+  await p.selectOption("#directional", "floating");
+  await p.tap("#togglePads");
+  await expect(p.locator("#directions")).toBeHidden();
+  await p.tap("#full");
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await context.setOffline(true);
+  await p.reload();
+  await expect(p.locator("#load")).toBeEnabled();
+  await expect(p.locator("#directions")).toBeHidden();
+  await p.evaluate(() => dispatchEvent(new Event("gamepaddisconnected")));
+  await resize(p, 320, 568);
+  await p.tap("#more");
+  await expect(p.locator("#directional")).toHaveValue("floating");
+  await expect(p.locator("#togglePads")).toHaveText("Show touch pads");
+  await p.tap("#togglePads");
+  await expect(p.locator("#directions")).toBeVisible();
+  await p.reload();
+  await expect(p.locator("#directions")).toHaveAttribute(
+    "data-input",
+    "floating",
+  );
+  await resize(p, 568, 320);
+  await p.tap("#more");
+  await p.tap("#settings");
+  await expect(p.locator("#directional")).toHaveValue("floating");
+  await p.tap("#close");
+  await expect(p.locator("#settings")).toBeFocused();
+  await p.keyboard.press("Escape");
+  await expect(p.locator("#more")).toBeFocused();
+});
+
+test("invalid and unavailable local preferences retain a working live choice", async ({
+  page: p,
+}) => {
+  await p.addInitScript(() => {
+    localStorage.setItem("gb-rust:/gb-rust/:directional", "sideways");
+    localStorage.setItem("gb-rust:/gb-rust/:pads", "invalid");
+    Storage.prototype.setItem = () => {
+      throw Error("denied");
+    };
+  });
+  await play(p);
+  await expect(p.locator("#directional")).toHaveValue("dpad");
+  await mode(p, "fixed");
+  await p.reload();
+  await expect(p.locator("#directional")).toHaveValue("dpad");
+  await p.evaluate(() => localStorage.clear());
+  await p.addInitScript(() => {
+    Storage.prototype.getItem = () => {
+      throw Error("denied");
+    };
+  });
+  await p.reload();
+  await expect(p.locator("#directions")).toBeVisible();
+  await mode(p, "floating");
+});
+
+for (const outcome of [
+  "already",
+  "granted",
+  "denied",
+  "unsupported",
+  "throws",
+  "pending",
+]) {
+  test(
+    "automatic persistence is nonblocking and once per page: " + outcome,
+    async ({ page: p }) => {
+      await p.addInitScript((result) => {
+        window.calls = [];
+        navigator.storage.persisted = async () => {
+          window.calls.push("check");
+          return result === "already";
+        };
+        navigator.storage.persist =
+          result === "unsupported"
+            ? undefined
+            : async () => {
+                window.calls.push("ask");
+                if (result === "throws") throw Error("denied");
+                if (result === "pending") return new Promise(() => {});
+                return result === "granted";
+              };
+      }, outcome);
+      await play(p);
+      await p.tap("#save");
+      await expect(p.locator("#load")).toBeEnabled();
+      const automatic = ["already", "unsupported"].includes(outcome)
+        ? ["check"]
+        : ["check", "ask"];
+      expect(await p.evaluate(() => window.calls)).toEqual(automatic);
+      await p.reload();
+      await expect(p.locator("#load")).toBeEnabled();
+      expect(await p.evaluate(() => window.calls)).toEqual([]);
+      await p.tap("#save");
+      await expect(p.locator("#status")).toHaveText("State saved");
+      expect(await p.evaluate(() => window.calls)).toEqual(automatic);
+      await p.tap("#settings");
+      if (outcome !== "pending")
+        await expect(p.locator("#storageInfo")).toContainText(
+          ["already", "granted"].includes(outcome)
+            ? "storage granted"
+            : outcome === "denied"
+              ? "Not granted"
+              : "unavailable",
+        );
+      await p.evaluate(
+        () =>
+          (navigator.storage.persist = async () => {
+            window.calls.push("manual");
+            return true;
+          }),
+      );
+      await p.tap("#persist");
+      await expect(p.locator("#storageInfo")).toContainText("storage granted");
+      expect(await p.evaluate(() => window.calls)).toEqual([
+        ...automatic,
+        "manual",
+      ]);
+    },
+  );
+}
+
+test("failed lower-page selection keeps the live game and retries the actual file", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  const picture = () => p.locator("canvas").evaluate((c) => c.toDataURL());
+  const before = await picture();
+  await resize(p, 480, 240);
+  await p.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (args[1].startsWith("rom/")) {
+        IDBObjectStore.prototype.put = put;
+        throw Error("quota during switch");
+      }
+      return put.apply(this, args);
+    };
+  });
+  await p.tap("#open");
+  expect(await p.evaluate(() => scrollY)).toBeGreaterThan(0);
+  await p.locator("#items input").setInputFiles("../target/fixtures/super.gb");
+  await expect(p.locator("#error")).toContainText("quota during switch");
+  await expect(p.locator("#tryOpen")).toBeFocused();
+  await expect(p.locator("#tryOpen")).toBeInViewport();
+  await p.tap("#close");
+  expect(await picture()).toEqual(before);
+  await expect(p.locator("#name")).toHaveText("dmg.gb");
+  await p.evaluate(() => scrollTo(0, 0));
+  await p.tap("#more");
+  await expect(p.locator("#retry")).toBeFocused();
+  await expect(p.locator("#status")).toContainText("super.gb");
+  await p.tap("#done");
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await expect(p.locator("#status")).toContainText("quota during switch");
+  await p.tap("#more");
+  await p.tap("#retry");
+  await expect(p.locator("#menu")).toBeHidden();
+  await expect(p.locator("#name")).toHaveText("super.gb");
+  await expect(p.locator("canvas")).toHaveAttribute("width", "256");
+  expect(await p.evaluate(() => scrollY)).toBe(0);
+  await p.locator("#help").scrollIntoViewIfNeeded();
+  await p.reload();
+  await expect(p.locator("#status")).toHaveText("Resumed super.gb");
+  expect(await p.evaluate(() => scrollY)).toBe(0);
+});
+
+for (const record of ["rom/", "native/", "auto"])
+  test(`failed ${record} read is recoverable without replacing the stored session`, async ({
+    page: p,
+  }) => {
+    await play(p);
+    await p.tap("#save");
+    await expect(p.locator("#load")).toBeEnabled();
+    await p.addInitScript((prefix) => {
+      const get = IDBObjectStore.prototype.get;
+      IDBObjectStore.prototype.get = function (key) {
+        if (key.startsWith(prefix)) {
+          IDBObjectStore.prototype.get = get;
+          throw Error("temporary read failure");
+        }
+        return get.call(this, key);
+      };
+    }, record);
+    await p.reload();
+    await expect(p.locator("#more")).toHaveText("More!");
+    await p.tap("#more");
+    await expect(p.locator("#status")).toContainText("temporary read failure");
+    await p.tap("#retry");
+    await expect(p.locator("#status")).toHaveText("Resumed dmg.gb");
+    await expect(p.locator("#load")).toBeEnabled();
+  });
+
+test("compact paused Save keeps More scroll, target, focus and screen stable", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await resize(p, 480, 232);
+  await p.tap("#full");
+  await p.tap("#more");
+  const before = await box(p, "canvas");
+  const scroll = () => p.locator("#options").evaluate((e) => e.scrollTop);
+  await p.focus("#save");
+  const position = await scroll();
+  await p.keyboard.press("Enter");
+  await expect(p.locator("#target")).not.toHaveText("New state");
+  await expect(p.locator("#save")).toBeFocused();
+  await expect(p.locator("#play")).toHaveText("Play");
+  expect(await scroll()).toBe(position);
+  expect(await box(p, "canvas")).toEqual(before);
+  await p.tap("#states");
+  await expect(p.locator("#items img")).toHaveCount(1);
+  await p.keyboard.press("Escape");
+  await expect(p.locator("#states")).toBeFocused();
+  await p.tap("#done");
+  await p.tap("#full");
+  await resize(p, 844, 390);
+  await p.focus("#profiles");
+  await resize(p, 568, 320);
+  await expect(p.locator("#more")).toBeFocused();
+  await p.tap("#more");
+  await p.focus("#profiles");
+  await resize(p, 844, 390);
+  await expect(p.locator("#done")).toBeFocused();
+});
+
+test("legacy v1 import and v2 quick Save stay separately loadable across reload", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await p.tap("#states");
+  const legacy = gunzipSync(fs.readFileSync("../scripts/dmg-v1.gbstate.gz"));
+  await p.locator("#items input").setInputFiles({
+    name: "v1.gbstate",
+    mimeType: "application/octet-stream",
+    buffer: legacy,
+  });
+  await expect(p.locator("#status")).toHaveText("State imported");
+  await p.tap("#load");
+  await expect(p.locator("#status")).toHaveText("State loaded");
+  await p.tap("#states");
+  await p.locator("#items button").first().click();
+  await expect(p.locator("#load")).toBeDisabled();
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await p.reload();
+  await expect(p.locator("#load")).toBeEnabled();
+  await p.tap("#states");
+  await expect(p.locator("#items img")).toHaveCount(2);
+  for (const [i, version] of [2, 1].entries()) {
+    const pending = p.waitForEvent("download");
+    await p.getByText("Export", { exact: true }).nth(i).click();
+    const bytes = fs.readFileSync(await (await pending).path());
+    expect(bytes[7]).toBe(version);
+    if (version === 1) expect(bytes.equals(legacy)).toBe(true);
+  }
+  await p.tap("#close");
+  await p.tap("#load");
+  await expect(p.locator("#status")).toHaveText("State loaded");
+});
+
+test("all styles in compact portrait and landscape retain geometry across CSS fullscreen", async ({
+  page: p,
+}) => {
+  await p.addInitScript(
+    () => (Element.prototype.requestFullscreen = undefined),
+  );
+  const touch = await play(p);
+  for (const [width, height] of [
+    [320, 568],
+    [568, 320],
+  ]) {
+    await resize(p, width, height);
+    const before = await box(p, "#directions");
+    for (const style of modes) {
+      await mode(p, style);
+      for (const full of [false, true]) {
+        if (full) await p.tap("#full");
+        const origin = await point(p, "#directions", 1);
+        await touch("touchStart", origin);
+        await touch("touchMove", {
+          ...origin,
+          x: origin.x + 32,
+          y: origin.y - 28,
+        });
+        await expect.poll(() => p.evaluate(() => window.mask)).toBe(5);
+        expect(await box(p, "#directions")).toEqual(before);
+        await p.screenshot({
+          path:
+            "../target/screens/" +
+            style +
+            "-" +
+            width +
+            (full ? "-full" : "") +
+            ".png",
+        });
+        await touch("touchEnd");
+        if (full) await p.tap("#full");
+      }
+    }
+  }
+});
+
+test("rewind and directional capture end independently across interruptions", async ({
+  page: p,
+}) => {
+  const touch = await play(p);
+  await mode(p, "floating");
+  const center = await point(p, "#directions", 1);
+  const right = { ...center, x: center.x + 42 };
+  const rewind = await point(p, "#back", 2);
+  const hold = async () => {
+    await touch("touchStart", center);
+    await touch("touchMove", right);
+    await expect(p.locator('[data-key="1"]')).toHaveClass(/pressed/);
+  };
+  await hold();
+  await touch("touchStart", right, rewind);
+  await expect(p.locator("#back")).toHaveAttribute("aria-pressed", "true");
+  await expect(p.locator('[data-key="1"]')).toHaveClass(/pressed/);
+  await touch("touchEnd", rewind);
+  await expect.poll(() => p.evaluate(() => window.mask)).toBe(1);
+  await touch("touchEnd");
+  for (const event of [
+    "blur",
+    "gamepaddisconnected",
+    "visibilitychange",
+    "orientation",
+    "menu",
+    "fullscreen",
+  ]) {
+    await hold();
+    if (event === "menu") await p.click("#more");
+    else if (event === "fullscreen") await p.click("#full");
+    else
+      await p.evaluate((event) => {
+        if (event === "orientation")
+          screen.orientation.dispatchEvent(new Event("change"));
+        else if (event === "visibilitychange") {
+          Object.defineProperty(document, "hidden", {
+            value: true,
+            configurable: true,
+          });
+          document.dispatchEvent(new Event(event));
+          delete document.hidden;
+          document.dispatchEvent(new Event(event));
+        } else window.dispatchEvent(new Event(event));
+      }, event);
+    await expect(p.locator("#directions")).not.toHaveClass(/engaged/);
+    await touch("touchMove", { ...right, x: center.x - 42 });
+    await touch("touchEnd");
+    await expect(p.locator(".pressed")).toHaveCount(0);
+    if (event === "menu") await p.tap("#done");
+    if (event === "fullscreen") await p.tap("#full");
+  }
+});
+
+test("GB and SGB geometry tracks model, border and both rotations", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#more");
+  await p.tap("#settings");
+  await p.selectOption("#model", "4");
+  await expect(p.locator("#picker")).toBeHidden();
+  await p.tap("#done");
+  await expect(p.locator("canvas")).toHaveAttribute("width", "256");
+  for (const [width, height] of [
+    [844, 390],
+    [375, 812],
+    [812, 375],
+  ]) {
+    await resize(p, width, height);
+    const r = await box(p, "canvas");
+    expect(r.width / r.height).toBeCloseTo(256 / 224, 3);
+    expect(r.width).toBeCloseTo(Math.min(width, (height * 256) / 224), 1);
+  }
+  await p.tap("#more");
+  await p.tap("#settings");
+  await p.uncheck("#border");
+  await p.tap("#close");
+  await p.tap("#done");
+  await expect(p.locator("canvas")).toHaveAttribute("width", "160");
+  expect((await box(p, "canvas")).width).toBeCloseTo((375 * 10) / 9, 1);
+});

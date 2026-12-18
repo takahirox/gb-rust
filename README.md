@@ -44,26 +44,46 @@ finds your saved progress. **Reset** restarts using the current save.
 | Hold for speed | F | RB |
 | Hold to rewind | R | LB |
 
-Slide on the touch D-pad for diagonals and hold other buttons with a second
-finger. SGB games can request up to four standard controllers in connection
-order. On MBC7 the D-pad also supplies tilt. No sensor prompt is needed.
+On a phone, tap **Open game** on the empty screen. In portrait the controls
+sit below the picture. Rotate to put them on either side. Use the left thumb
+for directions, Select and saves. Use the right for B/A, Start, rewind,
+speed, audio and fullscreen. Tap the expand icon to enter fullscreen and
+**Exit** or Escape to return. The layout also works when the browser only
+allows a full-window view.
 
-The toolbar keeps Play/Pause, Reset, Save state, Save, Load and Fullscreen
-together. Choose a multiplier (¼, ½, ¾, 1½, 2, 3, 4 or 8×) next to the double
-arrows. Hold the right arrows to use it and release for normal speed. Hold
-the left arrows to rewind, even while paused. Rewind takes priority over
-speed. Releasing it keeps the displayed progress, including cartridge memory.
+**More** holds the tools that don't fit, plus Display, Settings, controls
+and messages. Choose **Hide touch pads** for a physical controller and
+**Show touch pads** in the same menu to bring them back. Scroll below the
+ordinary player for Current game, Change game, Settings and Help. Desktop
+keeps its toolbar and the Save data button beside Current game.
+
+Choose **Settings → Controls → Directional input**, or open **More**.
+
+- **D-pad** is the default. Slide across the pad for diagonals.
+- **Fixed joystick** measures your thumb from the ring's center.
+- **Floating joystick** starts at the first contact inside the outline.
+  Lift and touch again to choose a new center.
+
+Both sticks send eight digital directions. Move 12 CSS pixels to engage and
+return inside 8 to release. A 5° margin at each sector edge reduces jitter.
+A drag can continue outside the pad. Moving the controls, changing style or
+opening a menu releases active touches. The player remembers style and pad
+visibility on this browser when local preferences are available. Controller
+connection never hides the pads. SGB games can use up to four standard
+controllers in connection order. All directions also control MBC7 tilt
+without sensor permissions.
+
+Choose a multiplier (¼, ½, ¾, 1½, 2, 3, 4 or 8×). Hold the right arrows to
+use it and release for normal speed. Hold the left arrows to rewind, even
+while paused. Rewind takes priority over speed. Releasing it keeps the
+displayed progress, including cartridge memory.
 
 The speaker toggles mute. Adjusting volume restores sound. Scale uses the
 native picture at 1×, 2× or 3× when space permits. **Fit** uses the available
-space. Choose **LCD** for a light pixel grid or **Pixel** for the plain
-picture. These controls stay on the toolbar on phones. Defaults are 2×
-while held, 100% volume, 3× scale and LCD.
-
-**Save data** sits beside Current game. In fullscreen, find it and Settings
-on the bottom toolbar. Fullscreen fits the picture until you choose Exit or
-press Escape. On a phone, rotate to put the touch controls beside the screen.
-Open **Help** for the keyboard reference and installation steps.
+space. Mobile landscape and fullscreen fit automatically and retain your
+normal scale for later. Choose **LCD** for a light pixel grid or **Pixel**
+for the plain picture. Defaults are 2× while held, 100% volume, 3× scale
+and LCD.
 
 ## Models and firmware
 
@@ -95,6 +115,15 @@ or loading a state, and export current progress regularly. Import creates a
 separate profile. Use **Save state** to select New state or a timestamp, then
 press **Save** or **Load**. Save overwrites the selected entry. Import creates
 a separate state. The automatic resume checkpoint is separate.
+Quick Save keeps held input and the current playback setting. For an amber
+**More!** warning, open More and review the error. Retry opens a failed game
+selection again or writes the current checkpoint. Repeat a failed manual
+save after storage recovers.
+
+The player automatically checks for persistent storage on a game open or
+manual Save, at most once per page load. A grant can reduce eviction across
+the entire origin, including other projects on the same host. It cannot
+protect against clearing data or losing the device. Keep exported backups.
 See [storage and recovery](docs/saves.md) for formats, failure handling and
 what survives closing the app.
 
@@ -113,6 +142,7 @@ Close all player tabs and installed windows to activate a downloaded update.
 - [gb-wasm](crates/gb-wasm/src/lib.rs) exposes the same machine to [the player](web/src).
 - [Scripts](scripts) generate fixtures and compare diagnostics. [Verification](docs/verification.md)
   covers commands, hashes, public suites, CI and publication checks.
+- [Mobile controls and validation](docs/mobile.md) covers touch layout, captures and recovery checks.
 - [UI parity](docs/parity.md) links real screenshots and the pinned reference.
 
 Stop the local server before Playwright takes over the port. After the build above run
