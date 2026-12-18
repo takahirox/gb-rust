@@ -317,7 +317,8 @@ input {
 #error {
   color: #9c372b;
 }
-#retry {
+#notice button {
+  flex: none;
   min-height: 28px;
   padding: 2px 8px;
 }
@@ -550,7 +551,7 @@ body.immersive {
   color: #d6e1de;
 }
 .immersive #tools :is(button, select),
-.immersive #retry {
+.immersive #notice button {
   background: #20282e;
   color: white;
   border-color: #617078;
@@ -968,6 +969,7 @@ body.immersive {
 #menu #notice {
   height: auto;
   min-height: 44px;
+  flex-wrap: wrap;
   color: var(--accent);
   justify-content: space-between;
 }
@@ -975,10 +977,10 @@ body.immersive {
   color: #8d3720;
 }
 #menu #status {
+  flex: 1 1 140px;
   max-height: 24dvh;
 }
-#menu #retry {
-  flex: none;
+#menu #notice button {
   background: white;
   color: inherit;
 }

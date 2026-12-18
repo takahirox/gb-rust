@@ -118,9 +118,11 @@ const mode = (info) =>
   (settings.border && isSgb(info[0]) ? 1 : 0) |
   (settings.palette === "Green" ? 2 : 0);
 
-let toastTimer, pendingOpen;
+let toastTimer, pendingOpen, pendingLoad;
 function say(text = "") {
-  const warning = pendingOpen?.message || failure;
+  const warning = [failure, pendingLoad?.message, pendingOpen?.message]
+    .filter(Boolean)
+    .join(" ");
   const message = warning || text;
   const status = $("status");
   if (status.textContent !== message) {
@@ -129,7 +131,14 @@ function say(text = "") {
   }
   status.tabIndex = message ? 0 : -1;
   status.title = message;
-  $("retry").hidden = !warning;
+  $("retry").hidden = !pendingOpen && !failure;
+  $("retry").textContent = pendingOpen
+    ? "Retry open"
+    : db.meta
+      ? "Retry checkpoint"
+      : "Retry";
+  $("retryCheckpoint").hidden = !pendingOpen || !failure;
+  $("retryLoad").hidden = !pendingLoad;
   $("tryOpen").hidden = !pendingOpen || picker.dataset.view !== "library";
   $("retry").title = pendingOpen
     ? "Retry opening " + pendingOpen.name
@@ -155,7 +164,12 @@ function problem(e) {
   }
   say(msg);
   $("notice").classList.add("warn");
-  if (!picker.open && menu.open && (failure || pendingOpen)) $("retry").focus();
+  if (
+    !picker.open &&
+    menu.open &&
+    !$("notice").contains(document.activeElement)
+  )
+    $("notice").querySelector("button:not([hidden])")?.focus();
 }
 function revealGame() {
   if (
@@ -245,12 +259,20 @@ async function write(meta, changes = []) {
   meta.settings = { ...settings };
   try {
     await db.write(meta, changes);
-    if (!failure && !pendingOpen && !menu.open) say();
   } catch (e) {
     failure = "Save failed. " + e.message;
     say();
     throw e;
   }
+  // Only a committed change of target or slot contents invalidates Retry.
+  if (
+    pendingLoad &&
+    (profile(game()).target !== pendingLoad.target ||
+      changes.some(([key]) => key === "state/" + pendingLoad.target))
+  ) {
+    pendingLoad = null;
+    say();
+  } else if (!failure && !pendingOpen && !pendingLoad && !menu.open) say();
 }
 function checkpoint(
   meta,
@@ -459,6 +481,7 @@ async function start({
   core.commit();
   active = session;
   pendingOpen = null;
+  pendingLoad = null;
   failure = "";
   playing = play;
   history.clear();
@@ -626,21 +649,26 @@ $("play").onclick = () =>
     if (!menu.open) canvas.focus({ preventScroll: true });
   });
 $("reset").onclick = () => run(() => start({ reset: true }));
-$("tryOpen").onclick = $("retry").onclick = () => {
+function retryOpen() {
   const attempt = pendingOpen;
+  run(() => {
+    if (!attempt || pendingOpen !== attempt || attempt.session !== active)
+      throw Error("Game changed. Choose again.");
+    return openGame(attempt.fn, attempt.name);
+  });
+}
+function retryCheckpoint() {
   run(async () => {
-    if (attempt) {
-      if (pendingOpen !== attempt || attempt.session !== active)
-        throw Error("Game changed. Choose again.");
-      return openGame(attempt.fn, attempt.name);
-    }
     if (!db.meta) await init();
     else await flush();
     failure = "";
     say("Storage ready. Repeat any failed action.");
     (menu.open ? $("done") : canvas).focus({ preventScroll: true });
   });
-};
+}
+$("tryOpen").onclick = retryOpen;
+$("retry").onclick = () => (pendingOpen ? retryOpen() : retryCheckpoint());
+$("retryCheckpoint").onclick = retryCheckpoint;
 function profiles() {
   dialog("Save data");
   for (const p of game().profiles) {
@@ -766,19 +794,35 @@ $("save").onclick = () => {
   void persistence();
   run(() => storeState(), true);
 };
-$("load").onclick = () =>
-  run(async () => {
-    const bytes = await db.required("state/" + profile(game()).target);
+async function loadState() {
+  const target = profile(game()).target;
+  try {
+    const bytes = await db.required("state/" + target);
     core.stage(active.rom, game().model, active.boot);
     core.restore(bytes, true);
-    const meta = structuredClone(db.meta),
-      changes = [];
-    checkpoint(meta, changes, active, true);
-    await write(meta, changes);
-    core.commit();
-    history.clear();
-    say("State loaded");
+  } catch (e) {
+    pendingLoad = { target, message: "Load failed. " + e.message };
+    throw e;
+  }
+  const meta = structuredClone(db.meta),
+    changes = [];
+  checkpoint(meta, changes, active, true);
+  await write(meta, changes);
+  core.commit();
+  history.clear();
+  pendingLoad = null;
+  say("State loaded");
+}
+$("load").onclick = () => run(loadState);
+$("retryLoad").onclick = () => {
+  const attempt = pendingLoad;
+  run(async () => {
+    if (!attempt || attempt !== pendingLoad)
+      throw Error("State changed. Check selection and retry.");
+    await loadState();
+    (menu.open ? $("done") : canvas).focus({ preventScroll: true });
   });
+};
 function change(k, v) {
   settings[k] = v;
   sync();
