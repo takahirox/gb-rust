@@ -1,4 +1,5 @@
 import { machine, Sound, History } from "./machine.js";
+import { layout } from "./layout.js";
 import { controls } from "./controls.js";
 import { Store, identify } from "./storage.js";
 
@@ -18,7 +19,6 @@ let core,
   playing = false,
   operation = null,
   away = null,
-  failure = "",
   settings = {
     volume: 100,
     muted: false,
@@ -36,10 +36,72 @@ const canPlay = () =>
   !!active &&
   operation !== "foreground" &&
   !picker.open &&
+  !$("menu").open &&
   !guide.matches(":popover-open") &&
   !document.hidden &&
   away === null;
 const input = controls(canPlay);
+const updateLayout = layout($, release);
+const menu = $("menu");
+const prefKey = "gb-rust:" + new URL(".", location.href).pathname + ":";
+function preference(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(prefKey + key);
+    localStorage.setItem(prefKey + key, value);
+  } catch {
+    // Private browsing or a full store must not disable live controls.
+  }
+}
+function directions(style) {
+  input.clear();
+  const valid = ["fixed", "floating"].includes(style) ? style : "dpad";
+  $("directional").value = valid;
+  $("directions").dataset.input = valid;
+  $("directions").ariaLabel =
+    valid === "dpad"
+      ? "Directional pad"
+      : $("directional").selectedOptions[0].text;
+}
+directions(preference("directional"));
+$("directional").onchange = (e) => {
+  directions(e.target.value);
+  preference("directional", e.target.value);
+};
+function pads(hidden) {
+  $("player").classList.toggle("padsOff", hidden);
+  $("togglePads").textContent = hidden ? "Show touch pads" : "Hide touch pads";
+  updateLayout();
+}
+pads(preference("pads") === "hidden");
+$("togglePads").onclick = () => {
+  const hidden = !$("player").classList.contains("padsOff");
+  preference("pads", hidden ? "hidden" : "shown");
+  pads(hidden);
+  menu.close();
+};
+let requested = false,
+  storageStatus = "",
+  requestId = 0;
+async function persistence(manual = false) {
+  if (!manual && requested) return;
+  requested = true;
+  const id = ++requestId;
+  let message = "Storage persistence unavailable. Keep backups.";
+  try {
+    const storage = navigator.storage;
+    if (!manual && (await storage?.persisted?.()))
+      message = "Persistent storage granted. Keep backups.";
+    else if (storage?.persist)
+      message = (await storage.persist())
+        ? "Persistent storage granted. Keep backups."
+        : "Not granted. Export backups regularly.";
+  } catch {
+    /* A permission error never blocks emulation or a save. */
+  }
+  if (id !== requestId) return;
+  storageStatus = message;
+  if ($("storageInfo")) $("storageInfo").textContent = message;
+}
 // The RTC stays frozen until return, even if pagehide triggers another write.
 const sessionTime = () => away ?? now();
 const game = (meta = db.meta) => meta.games[active.hash];
@@ -55,22 +117,126 @@ const mode = (info) =>
   (settings.border && isSgb(info[0]) ? 1 : 0) |
   (settings.palette === "Green" ? 2 : 0);
 
-function say(text = "") {
-  $("status").textContent = failure || text;
-  $("status").scrollTop = 0;
-  $("status").tabIndex = failure || text ? 0 : -1;
-  $("status").title = failure || text;
-  $("retry").hidden = !failure;
-  $("notice").classList.toggle("warn", !!failure);
+const failures = new Map();
+// Library removals are retried by game, independently of session checkpoints.
+const removalFailures = new Map();
+const writeFailures = () => [...failures.values(), ...removalFailures.values()];
+let toastTimer, pendingOpen, pendingLoad;
+let pickerWarnings = [];
+function showPickerWarnings(warnings) {
+  pickerWarnings = warnings;
+  const error = $("error");
+  if (!warnings.length && document.activeElement === error)
+    $("close").focus({ preventScroll: true });
+  error.textContent = warnings.map((w) => w.message).join(" ");
+}
+function say(text = "", current) {
+  // An overwrite can retire the focused retry while More is still modal.
+  if (
+    (!pendingLoad && document.activeElement === $("retryLoad")) ||
+    (!failures.size &&
+      document.activeElement ===
+        (pendingOpen ? $("retryCheckpoint") : $("retry")))
+  )
+    (menu.open ? $("done") : canvas).focus({ preventScroll: true });
+  // Announce the latest result first, keeping other recovery actions available.
+  const warnings = [...writeFailures(), pendingLoad, pendingOpen].filter(
+    Boolean,
+  );
+  // Retire resolved warnings in place, leaving unrelated picker errors alone.
+  if (picker.open && !current && pickerWarnings.length) {
+    const remaining = pickerWarnings.filter((w) => warnings.includes(w));
+    if (remaining.length !== pickerWarnings.length)
+      showPickerWarnings(remaining);
+  }
+  const message = [
+    text,
+    ...warnings.filter((w) => w !== current).map((w) => w.message),
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const status = $("status");
+  if (status.textContent !== message) {
+    status.textContent = message;
+    status.scrollTop = 0;
+  }
+  status.tabIndex = message ? 0 : -1;
+  status.title = message;
+  $("retry").hidden = !pendingOpen && !failures.size;
+  $("retry").textContent = pendingOpen
+    ? "Retry open"
+    : db.meta
+      ? "Retry checkpoint"
+      : "Retry";
+  $("retryCheckpoint").hidden = !pendingOpen || !failures.size;
+  $("retryLoad").hidden = !pendingLoad;
+  $("tryOpen").hidden = !pendingOpen || picker.dataset.view !== "library";
+  $("retry").title = pendingOpen
+    ? "Retry opening " + pendingOpen.name
+    : "Retry current checkpoint";
+  $("notice").classList.toggle("warn", !!warnings.length);
+  $("more").classList.toggle("warning", !!warnings.length);
+  $("more").textContent = warnings.length ? "More!" : "More";
+  if (menu.open || picker.open) $("toast").textContent = "";
+  else if (text) {
+    clearTimeout(toastTimer);
+    $("toast").textContent = current ? "Open More! to retry" : text;
+    toastTimer = setTimeout(() => ($("toast").textContent = ""), 2000);
+  }
 }
 function problem(e) {
-  const msg = e.message || String(e);
-  if (picker.open) {
-    $("error").textContent = failure || msg;
-    if ($("model") && active) $("model").value = game().model;
-  }
-  say(msg);
+  const current = [pendingOpen, pendingLoad, ...writeFailures()].find(
+    (w) => w?.error === e,
+  );
+  const msg = current?.message || e.message || String(e);
+  say(msg, current);
   $("notice").classList.add("warn");
+  const opening = pendingOpen && current === pendingOpen;
+  if (picker.open) {
+    pickerWarnings = current ? [current] : [];
+    $("error").textContent = msg;
+    $("error").scrollTop = 0;
+    if ($("model") && active) $("model").value = game().model;
+    (opening && !$("tryOpen").hidden ? $("tryOpen") : $("error")).focus();
+  } else if (menu.open) {
+    if (opening) $("retry").focus();
+    else if (pendingLoad && current === pendingLoad) $("retryLoad").focus();
+    else if (current) (pendingOpen ? $("retryCheckpoint") : $("retry")).focus();
+  } else if (opening) {
+    revealGame();
+    (document.body.classList.contains("mobile") ? $("more") : $("retry")).focus(
+      { preventScroll: true },
+    );
+  }
+}
+function revealGame() {
+  if (
+    document.body.classList.contains("mobile") &&
+    !document.body.classList.contains("immersive")
+  )
+    window.scrollTo(0, 0);
+}
+// Keep the attempted selection separate from checkpoint recovery. No failed
+// read, stage or transaction replaces the live machine.
+async function openGame(fn, name, hash) {
+  try {
+    await fn();
+    pendingOpen = null;
+    failures.clear();
+    menu.close("game");
+    revealGame();
+    canvas.focus({ preventScroll: true });
+  } catch (e) {
+    pendingOpen = {
+      fn,
+      name,
+      hash,
+      session: active,
+      error: e,
+      message: "Could not open " + name + ". " + e.message,
+    };
+    throw e;
+  }
 }
 function release() {
   input.clear();
@@ -121,17 +287,45 @@ async function run(fn, background = false) {
     if (pending.length) run(...pending.shift());
   }
 }
-async function write(meta, changes = []) {
+async function write(meta, changes, action, target) {
   meta.settings = { ...settings };
+  const errors = action === "Remove" ? removalFailures : failures;
+  // New state (null) is a distinct target for both selection and Save.
+  const failureKey = target === undefined ? action : action + "/" + target;
   try {
     await db.write(meta, changes);
-    failure = "";
-    say();
   } catch (e) {
-    failure = "Save failed. " + e.message;
-    say();
+    // Open and Load own their staged transactions and retry warnings.
+    if (action !== "Load" && action !== "Open")
+      errors.set(failureKey, {
+        error: e,
+        message: action + " failed. " + e.message,
+      });
     throw e;
   }
+  // Retire only the warning for the operation and target that committed.
+  let recovered = errors.delete(action === "Load" ? "Checkpoint" : failureKey);
+  if (action === "Delete state") {
+    // Neither an overwrite nor a selection can be retried after deletion.
+    for (const operation of ["Save", "Select state"])
+      if (failures.delete(operation + "/" + target)) recovered = true;
+  }
+  // Only a committed change of target or slot contents invalidates Retry.
+  const replaced =
+    pendingLoad &&
+    (profile(game()).target !== pendingLoad.target ||
+      changes.some(([key]) => key === "state/" + pendingLoad.target));
+  if (replaced) pendingLoad = null;
+  if (
+    recovered ||
+    replaced ||
+    (!failures.size &&
+      !removalFailures.size &&
+      !pendingOpen &&
+      !pendingLoad &&
+      !menu.open)
+  )
+    say();
 }
 function checkpoint(
   meta,
@@ -165,7 +359,7 @@ async function flush(play = playing) {
   // Frames played during the write belong to the next checkpoint.
   dirty = false;
   try {
-    await write(meta, changes);
+    await write(meta, changes, "Checkpoint");
   } catch (e) {
     dirty = true;
     throw e;
@@ -189,7 +383,8 @@ function sync() {
   for (const b of document.querySelectorAll("[data-key]")) b.disabled = !active;
   $("load").disabled = !target;
   $("play").textContent = playing ? "Pause" : "Play";
-  $("open").disabled = !db.meta || !core;
+  $("launch").hidden = !!active;
+  $("launch").disabled = $("open").disabled = !db.meta || !core;
   $("openVerb").textContent = active ? "Change" : "Open";
   for (const id of ["profiles", "states", "save", "load"])
     $(id).hidden = !active;
@@ -231,6 +426,7 @@ function sync() {
     canvas.width = width;
     canvas.height = height;
   }
+  updateLayout();
   if (active) paint();
 }
 function paint() {
@@ -253,7 +449,7 @@ function newProfile(g) {
   return p;
 }
 async function start({
-  rom = active?.rom,
+  rom: openRom,
   name = active?.name,
   model,
   firmware,
@@ -263,6 +459,7 @@ async function start({
   remember = false,
   reset = false,
 } = {}) {
+  const rom = openRom ?? active.rom;
   const hash = await identify(rom);
   if (resume && hash !== db.meta.last.hash)
     throw Error("Remembered game changed");
@@ -297,8 +494,11 @@ async function start({
   else if (p.saved) core.native(await db.required(key(hash, g)), time);
   let message = models[info[0]] + (info[1] ? " · Color" : "") + " · " + name;
   if (rom[327] === 34)
-    message = "Tilt with the D-pad. No sensor permission needed.";
+    message = "Tilt with directions. No sensor permission needed.";
   if (resume) {
+    // A failed read is retryable. Only fall back to native progress when
+    // we could read the store and the checkpoint itself is unusable.
+    const checkpoint = await db.get("auto");
     const last = meta.last;
     try {
       if (
@@ -308,7 +508,6 @@ async function start({
         last.time > time
       )
         throw Error("Stale checkpoint");
-      const checkpoint = await db.get("auto");
       if (
         !checkpoint?.token ||
         !["hash", "profile", "time", "model", "token"].every(
@@ -331,10 +530,13 @@ async function start({
   const play = resume ? meta.last.play : reset ? playing : true;
   if (!resume) {
     checkpoint(meta, changes, session, true, play);
-    await write(meta, changes);
+    await write(meta, changes, openRom ? "Open" : "Restart");
   }
   core.commit();
   active = session;
+  pendingOpen = null;
+  pendingLoad = null;
+  failures.clear();
   playing = play;
   history.clear();
   dirty = false;
@@ -348,8 +550,12 @@ function dialog(title, view = "saves") {
   release();
   picker.dataset.view = view;
   $("heading").textContent = title;
-  $("error").textContent = failure;
+  showPickerWarnings(
+    view === "library" && pendingOpen ? [pendingOpen] : writeFailures(),
+  );
+  $("tryOpen").hidden = !pendingOpen || view !== "library";
   picker.querySelector(".local")?.remove();
+  $("options").insertBefore($("controls"), $("togglePads"));
   $("items").replaceChildren();
   $("items").scrollTop = 0;
   if (!picker.open) picker.showModal();
@@ -405,11 +611,14 @@ function file(label, accept, fn, max = 524288) {
   input.onchange = () => {
     const f = input.files[0];
     input.value = "";
-    if (f)
-      run(async () => {
-        if (f.size > max) throw Error("File too large");
-        await fn(new Uint8Array(await f.arrayBuffer()), f.name);
-      });
+    if (!f) return;
+    const read = async () => {
+      if (f.size > max) throw Error("File too large");
+      await fn(new Uint8Array(await f.arrayBuffer()), f.name);
+    };
+    run(
+      picker.dataset.view === "library" ? () => openGame(read, f.name) : read,
+    );
   };
   const b = typeof label === "string" ? add("button", label) : label;
   b.onclick = () => input.click();
@@ -434,10 +643,19 @@ function library() {
     const entry = button(
       name,
       async () => {
-        const rom = await db.required("rom/" + hash);
-        if ((await identify(rom)) !== hash)
-          throw Error("Remembered file is corrupt");
-        await start({ rom, name });
+        void persistence();
+        await openGame(
+          async () => {
+            if (!db.meta.library[hash])
+              throw Error("Game removed. Open a local copy.");
+            const rom = await db.required("rom/" + hash);
+            if ((await identify(rom)) !== hash)
+              throw Error("Remembered file is corrupt");
+            await start({ rom, name });
+          },
+          name,
+          hash,
+        );
       },
       row,
     );
@@ -462,7 +680,11 @@ function library() {
           m.last = null;
           changes.push(["auto", null]);
         }
-        await write(m, changes);
+        await write(m, changes, "Remove", hash);
+        if (pendingOpen?.hash === hash) {
+          pendingOpen = null;
+          say();
+        }
         library();
       },
       row,
@@ -471,28 +693,48 @@ function library() {
   const local = file(
     "Open local game…",
     ".gb,.gbc,.sgb",
-    (rom, name) => start({ rom, name, remember: true }),
+    (rom, name) => {
+      void persistence();
+      return start({ rom, name, remember: true });
+    },
     8388608,
   );
   local.className = "local";
   picker.append(local);
   local.focus({ preventScroll: true });
 }
-$("open").onclick = library;
+$("launch").onclick = $("open").onclick = library;
 $("play").onclick = () =>
   run(async () => {
     const next = !playing;
     await flush(next);
     playing = next;
-    canvas.focus({ preventScroll: true });
+    if (!menu.open) canvas.focus({ preventScroll: true });
   });
 $("reset").onclick = () => run(() => start({ reset: true }));
-$("retry").onclick = () =>
+function retryOpen() {
+  const attempt = pendingOpen;
+  run(() => {
+    if (!attempt || pendingOpen !== attempt || attempt.session !== active)
+      throw Error("Game changed. Choose again.");
+    return openGame(attempt.fn, attempt.name, attempt.hash);
+  });
+}
+function retryCheckpoint() {
   run(async () => {
+    const savingGame = !!db.meta && !!active;
+    // A Save can fail while this retry is queued. Let write() clear only
+    // the checkpoint warning and init() handle storage initialization.
     if (!db.meta) await init();
     else await flush();
-    say("Storage ready. Repeat any failed action.");
+    const result = savingGame ? "Checkpoint saved." : "Storage ready.";
+    say(result + " Repeat any failed action.");
+    (menu.open ? $("done") : canvas).focus({ preventScroll: true });
   });
+}
+$("tryOpen").onclick = retryOpen;
+$("retry").onclick = () => (pendingOpen ? retryOpen() : retryCheckpoint());
+$("retryCheckpoint").onclick = retryCheckpoint;
 function profiles() {
   dialog("Save data");
   for (const p of game().profiles) {
@@ -510,7 +752,12 @@ function profiles() {
           const m = structuredClone(db.meta),
             g = game(m);
           g.profiles = g.profiles.filter((item) => item.id !== p.id);
-          await write(m, [["native/" + active.hash + "/" + p.id, null]]);
+          await write(
+            m,
+            [["native/" + active.hash + "/" + p.id, null]],
+            "Delete profile",
+            p.id,
+          );
           profiles();
         },
         row,
@@ -538,7 +785,7 @@ async function setTarget(id) {
   if (id !== null && !p.states.some((s) => s.id === id))
     throw Error("State removed. Check selection and retry.");
   p.target = id;
-  await write(m);
+  await write(m, [], "Select state", id);
   picker.close();
 }
 function preview(data) {
@@ -555,58 +802,89 @@ function preview(data) {
 async function storeState(imported) {
   const meta = structuredClone(db.meta),
     p = profile(game(meta));
-  const id = (!imported && p.target) || uid();
+  const target = imported ? undefined : p.target;
+  const id = target || uid();
   if (imported) {
     core.stage(active.rom, game().model, active.boot);
     core.restore(imported, true);
   }
   const image = preview(core.video(mode(active.info), !!imported));
   p.states = p.states.filter((s) => s.id !== id);
-  p.states.unshift({ id, label: new Date().toLocaleString(), image });
+  // An overwrite can keep both the slot ID and the displayed timestamp.
+  const state = { id, token: uid(), label: new Date().toLocaleString(), image };
+  p.states.unshift(state);
   p.target = id;
-  await write(meta, [["state/" + id, imported || core.snapshot()]]);
-  picker.close();
+  await write(
+    meta,
+    [["state/" + id, imported || core.snapshot()]],
+    imported ? "Import state" : "Save",
+    target,
+  );
+  if (imported) picker.close();
+  else if (picker.open && picker.dataset.view === "states") {
+    // The picker may have opened during this background write. Leave the
+    // other rows, scroll position and file chooser intact.
+    const old = $("state-" + id);
+    const row = stateRow(p, state);
+    if (old) {
+      const focused = [...old.children].indexOf(document.activeElement);
+      old.replaceWith(row);
+      row.children[focused]?.focus({ preventScroll: true });
+    } else {
+      choice($("newState"), false);
+      $("newState").after(row);
+    }
+  }
   say(imported ? "State imported" : "State saved");
 }
-function states() {
-  dialog("Save states");
-  const p = profile(game());
-  choice(
-    button("New state", () => setTarget(null)),
-    !p.target,
+function checkStateVersion(state) {
+  const current = profile(game()).states.find((s) => s.id === state.id);
+  if (!current || current.token !== state.token)
+    throw Error("State changed. Check selection and retry.");
+}
+function stateRow(p, s) {
+  const row = line();
+  row.id = "state-" + s.id;
+  const b = button(s.label, () => setTarget(s.id), row);
+  choice(b, s.id === p.target);
+  const img = new Image();
+  img.src = s.image;
+  img.alt = "";
+  b.prepend(img);
+  button(
+    "Export",
+    async () => {
+      checkStateVersion(s);
+      download(await db.required("state/" + s.id), ".gbstate");
+    },
+    row,
   );
-  for (const s of p.states) {
-    const row = line();
-    const b = button(s.label, () => setTarget(s.id), row);
-    choice(b, s.id === p.target);
-    const img = new Image();
-    img.src = s.image;
-    img.alt = "";
-    b.prepend(img);
-    button(
-      "Export",
-      async () => download(await db.required("state/" + s.id), ".gbstate"),
-      row,
-    );
-    button(
-      "Remove",
-      async () => {
-        if (
-          !confirm(
-            "Delete the state saved " + s.label + " from " + p.name + "?",
-          )
-        )
-          return;
-        const m = structuredClone(db.meta),
-          q = profile(game(m));
-        q.states = q.states.filter((item) => item.id !== s.id);
-        if (q.target === s.id) q.target = null;
-        await write(m, [["state/" + s.id, null]]);
-        states();
-      },
-      row,
-    );
-  }
+  button(
+    "Remove",
+    async () => {
+      checkStateVersion(s);
+      if (
+        !confirm("Delete the state saved " + s.label + " from " + p.name + "?")
+      )
+        return;
+      const m = structuredClone(db.meta),
+        q = profile(game(m));
+      q.states = q.states.filter((item) => item.id !== s.id);
+      if (q.target === s.id) q.target = null;
+      await write(m, [["state/" + s.id, null]], "Delete state", s.id);
+      states();
+    },
+    row,
+  );
+  return row;
+}
+function states() {
+  dialog("Save states", "states");
+  const p = profile(game());
+  const create = button("New state", () => setTarget(null));
+  create.id = "newState";
+  choice(create, !p.target);
+  for (const s of p.states) stateRow(p, s);
   file("Import state…", ".gbstate", storeState);
   add(
     "p",
@@ -614,20 +892,45 @@ function states() {
   );
 }
 $("states").onclick = states;
-$("save").onclick = () => run(() => storeState());
-$("load").onclick = () =>
-  run(async () => {
-    const bytes = await db.required("state/" + profile(game()).target);
+$("save").onclick = () => {
+  void persistence();
+  run(() => storeState(), true);
+};
+async function loadState() {
+  const target = profile(game()).target;
+  try {
+    const bytes = await db.required("state/" + target);
     core.stage(active.rom, game().model, active.boot);
     core.restore(bytes, true);
     const meta = structuredClone(db.meta),
       changes = [];
     checkpoint(meta, changes, active, true);
-    await write(meta, changes);
-    core.commit();
-    history.clear();
-    say("State loaded");
+    await write(meta, changes, "Load");
+  } catch (e) {
+    pendingLoad = { target, error: e, message: "Load failed. " + e.message };
+    throw e;
+  }
+  core.commit();
+  history.clear();
+  pendingLoad = null;
+  say("State loaded");
+}
+$("load").onclick = () => {
+  const p = profile(game());
+  const selected = p.states.find((s) => s.id === p.target);
+  run(() => {
+    checkStateVersion(selected);
+    return loadState();
   });
+};
+$("retryLoad").onclick = () => {
+  const attempt = pendingLoad;
+  run(() => {
+    if (!attempt || attempt !== pendingLoad)
+      throw Error("State changed. Check selection and retry.");
+    return loadState();
+  });
+};
 function change(k, v) {
   settings[k] = v;
   sync();
@@ -650,6 +953,7 @@ $("speed").onchange = (e) => change("speed", +e.target.value);
 $("settings").onclick = () => {
   dialog("Settings", "settings");
   $("items").append($("preferences").content.cloneNode(true));
+  $("items").prepend($("controls"));
   $("palette").value = settings.palette;
   $("palette").onchange = (e) => change("palette", e.target.value);
   $("border").checked = settings.border;
@@ -678,14 +982,11 @@ $("settings").onclick = () => {
     ? models[active.info[0]] +
       (active.boot ? " · Firmware SHA-256 " + active.bootId : " · Bootless")
     : "Open a game to select hardware.";
-  const storageInfo = $("storageInfo");
-  $("persist").onclick = () =>
-    run(async () => {
-      const granted = await navigator.storage?.persist?.();
-      storageInfo.textContent = granted
-        ? "Persistent storage granted. Keep backups."
-        : "Not granted. Export backups regularly.";
-    });
+  $("storageInfo").textContent = storageStatus;
+  $("persist").onclick = () => persistence(true);
+};
+picker.onclose = () => {
+  if (!picker.open) $("togglePads").before($("controls"));
 };
 function immersive(on) {
   if (on === document.body.classList.contains("immersive")) return;
@@ -693,12 +994,8 @@ function immersive(on) {
   const label = on ? "Exit fullscreen" : "Fullscreen";
   $("full").ariaLabel = $("full").title = label;
   $("full").querySelector("span").textContent = on ? "Exit" : label;
-  if (on) $("extras").append($("profiles"), $("settings"));
-  else {
-    $("open").before($("profiles"));
-    $("help").before($("settings"));
-  }
-  $("full").focus({ preventScroll: true });
+  updateLayout();
+  if (!menu.open && !picker.open) $("full").focus({ preventScroll: true });
   release();
 }
 $("full").onclick = async () => {
@@ -718,6 +1015,7 @@ addEventListener("keydown", (e) => {
   if (
     e.key === "Escape" &&
     !picker.open &&
+    !menu.open &&
     document.body.classList.contains("immersive")
   ) {
     if (document.fullscreenElement) document.exitFullscreen();
@@ -751,7 +1049,14 @@ addEventListener("pageshow", (e) => {
 addEventListener("pagehide", depart);
 addEventListener("blur", release);
 setInterval(() => {
-  if (!operation && dirty && !failure && !document.hidden) run(flush, true);
+  if (
+    !operation &&
+    dirty &&
+    db.meta &&
+    !failures.has("Checkpoint") &&
+    !document.hidden
+  )
+    run(flush, true);
 }, 5000);
 function loop(t) {
   requestAnimationFrame(loop);
@@ -792,12 +1097,21 @@ async function init() {
   core ??= await machine();
   await db.open();
   Object.assign(settings, db.meta.settings);
-  failure = "";
+  failures.clear();
   say();
   const entry = db.meta.last;
   if (entry && db.meta.library[entry.hash]) {
-    const rom = await db.required("rom/" + entry.hash);
-    await start({ rom, name: db.meta.library[entry.hash].name, resume: true });
+    const name = db.meta.library[entry.hash].name;
+    await openGame(
+      async () => {
+        if (db.meta.last?.token !== entry.token)
+          throw Error("Session changed. Choose the game again.");
+        const rom = await db.required("rom/" + entry.hash);
+        await start({ rom, name, resume: true });
+      },
+      name,
+      entry.hash,
+    );
   }
 }
 run(async () => {
@@ -805,8 +1119,10 @@ run(async () => {
     await init();
   } catch (e) {
     if (!db.meta) {
-      failure = "Player or storage unavailable. " + e.message;
-      say();
+      failures.set("Init", {
+        error: e,
+        message: "Player or storage unavailable. " + e.message,
+      });
     }
     throw e;
   }

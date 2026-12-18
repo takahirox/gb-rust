@@ -15,9 +15,11 @@
   --border: #c9cdce;
   --muted: #52615b;
   --frame: #10161b;
-  --edge: max(8px, env(safe-area-inset-left), env(safe-area-inset-right));
-  --top: max(4px, env(safe-area-inset-top));
-  --bottom: max(4px, env(safe-area-inset-bottom));
+  --left: env(safe-area-inset-left, 0px);
+  --right: env(safe-area-inset-right, 0px);
+  --edge: max(8px, var(--left), var(--right));
+  --top: env(safe-area-inset-top, 0px);
+  --bottom: env(safe-area-inset-bottom, 0px);
   --key: clamp(44px, 14vw, 60px);
   --control: 44px;
 }
@@ -315,7 +317,8 @@ input {
 #error {
   color: #9c372b;
 }
-#retry {
+#notice button {
+  flex: none;
   min-height: 28px;
   padding: 2px 8px;
 }
@@ -349,7 +352,7 @@ input {
 #directions button:nth-child(3) {
   grid-area: 2/3;
 }
-#directions button:last-child {
+#directions button:nth-child(4) {
   grid-area: 3/2;
 }
 #actions {
@@ -509,7 +512,7 @@ body.immersive {
 .immersive main {
   position: fixed;
   inset: 0;
-  padding: var(--top) var(--edge) var(--bottom);
+  padding: max(4px, var(--top)) var(--edge) max(4px, var(--bottom));
   background: black;
   max-width: none;
   overflow: auto;
@@ -548,7 +551,7 @@ body.immersive {
   color: #d6e1de;
 }
 .immersive #tools :is(button, select),
-.immersive #retry {
+.immersive #notice button {
   background: #20282e;
   color: white;
   border-color: #617078;
@@ -609,179 +612,392 @@ body.immersive {
     overflow: hidden;
   }
 }
-@media (max-width: 850px), (pointer: coarse), (max-height: 540px) {
-  main {
-    padding: var(--top) var(--edge) var(--bottom);
-  }
-  header {
-    height: 36px;
-    margin-bottom: 6px;
-  }
-  h1 {
-    font-size: 23px;
-  }
-  #guide {
-    top: calc(var(--top) + 36px);
-    max-height: calc(100dvh - 42px - var(--top) - var(--bottom));
-  }
-  #player,
-  .immersive #player {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-areas: "screen screen" "tools tools" "library library" "pad ab" "select start" "notice notice";
-    gap: 6px 8px;
-  }
-  #player {
-    --pad: 6px;
-    --available: max(
-      144px,
-      calc(100dvh - var(--top) - var(--bottom) - 3 * var(--key) - 300px)
-    );
-  }
-  body:not(.immersive) #screen {
-    width: min(100%, var(--video) + 2 * var(--pad));
-    justify-self: center;
-  }
-  #tools {
-    justify-content: center;
-  }
-  #library {
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    gap: 8px;
-    width: 100%;
-    max-width: 520px;
-    justify-self: center;
-  }
-  #open {
-    grid-column: 3;
-    font-size: 13px;
-    min-height: var(--control);
-  }
-  #directions {
-    display: grid;
-    margin: auto;
-  }
-  #actions {
-    display: flex;
-    margin: auto;
-  }
-  .system {
-    display: block;
-  }
-  #notice {
-    font-size: 12px;
-  }
-  .immersive #player {
-    grid-template-areas: "screen screen" "pad ab" "select start" "tools tools" "notice notice";
-    grid-template-rows: minmax(120px, 1fr) auto auto auto 32px;
-  }
+#bounds {
+  position: fixed;
+  inset: var(--top) var(--right) auto var(--left);
+  height: calc(100dvh - var(--top) - var(--bottom));
+  pointer-events: none;
 }
-@media (max-width: 720px), (max-height: 540px) {
-  :root {
-    --control: 34px;
-  }
-  #tools {
-    gap: 4px;
-  }
-  .group {
-    gap: 4px;
-  }
-  #tools button,
-  #profiles {
-    padding: 1px 4px;
-  }
-  #states,
-  #profiles {
-    width: 78px;
-  }
-  #play {
-    width: 48px;
-  }
-  #volume {
-    width: 54px;
-  }
-  #speed,
-  #display select {
-    font-size: 12px;
-    padding: 0 1px;
-  }
-  #speed {
-    width: 56px;
-  }
-  #scale {
-    width: 43px;
-  }
-  #filter {
-    width: 52px;
-  }
-  #hardware {
-    display: none;
-  }
-  #open {
-    padding: 3px 8px;
-  }
-  #notice {
-    height: 28px;
-  }
+.side,
+#launch,
+#toast,
+#stick {
+  display: none;
 }
-@media (max-width: 650px) {
-  #playback {
-    flex-basis: 100%;
-    justify-content: center;
-  }
-  #player {
-    row-gap: 4px;
-    --available: max(
-      144px,
-      calc(100dvh - var(--top) - var(--bottom) - 3 * var(--key) - 258px)
-    );
-  }
+.mobile main {
+  display: flex;
+  flex-direction: column;
+  max-width: none;
+  margin: 0;
+  padding: var(--top) var(--right) var(--bottom) var(--left);
 }
-@media (min-width: 380px) and (max-width: 720px) and (min-height: 720px) {
-  :root {
-    --control: 42px;
-  }
-  #tools,
-  .group {
-    gap: 6px;
-  }
-  #tools button,
-  #profiles {
-    padding: 2px 6px;
-  }
-  #states,
-  #profiles {
-    width: 86px;
-  }
-  #tools #play {
-    width: 56px;
-  }
-  #library {
-    margin-block: 4px;
-  }
-  #player {
-    row-gap: 8px;
-    --available: max(
-      144px,
-      calc(100dvh - var(--top) - var(--bottom) - 3 * var(--key) - 316px)
-    );
-  }
+.mobile header {
+  order: 2;
+  margin: 8px 12px 18px;
+}
+.mobile h1 {
+  font-size: 22px;
+}
+.mobile nav {
+  gap: 10px;
+}
+.mobile nav a,
+.mobile :is(button, select) {
+  min-height: 44px;
+  min-width: 44px;
+}
+.mobile nav a {
+  display: grid;
+  align-items: center;
+}
+.mobile #player {
+  --key: var(--mobile-key);
+  --control: 44px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows:
+    calc(100dvh - var(--top) - var(--bottom) - var(--mobile-deck))
+    var(--mobile-deck) auto;
+  grid-template-areas: "screen screen" "left right" "library library";
+  gap: 0;
+  height: auto;
+}
+.mobile #player.tight .side {
+  padding-inline: 0;
+}
+.mobile #player.landscape {
+  grid-template-columns: minmax(0, 1fr) var(--mobile-video) minmax(0, 1fr);
+  grid-template-rows: var(--mobile-deck) auto;
+  grid-template-areas: "left screen right" "library library library";
+}
+.mobile #screen {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  container-type: normal;
+  align-self: center;
+}
+.mobile #picture {
+  width: var(--mobile-video);
+  max-width: 100%;
+}
+.mobile #prompt,
+.mobile #tools {
+  display: none;
+}
+.mobile #launch {
+  display: block;
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  width: min(116px, 100%);
+  padding: 2px;
+  font-weight: 600;
+}
+.mobile #library {
+  margin: calc(16px + var(--bottom)) auto 0;
+  width: calc(100% - 24px);
+  max-width: 560px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.mobile #open {
+  grid-column: auto;
+}
+.mobile .side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 2px 4px;
+  min-width: 0;
+  gap: 4px;
+}
+#left {
+  grid-area: left;
+}
+#right {
+  grid-area: right;
+}
+.rack {
+  width: min(100%, 256px);
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-evenly;
+  gap: 4px;
+  min-height: 0;
+}
+.rack > div {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+}
+.rack > div:empty {
+  display: none;
+}
+.rack :is(button, select, input) {
+  height: 44px;
+  padding: 0 2px;
+  font-size: 12px;
+  border-radius: 8px;
+  min-width: 44px;
+  flex: 1 1 44px;
+  max-width: 88px;
+}
+.rack #more {
+  min-width: 52px;
+}
+.rack #speed {
+  min-width: 62px;
+}
+.rack #volume {
+  width: 44px;
+  min-width: 44px;
+  max-width: 156px;
+  flex-grow: 3;
+}
+.rack #play,
+.rack #reset {
+  min-width: 50px;
+}
+.rack #states,
+.rack #profiles {
+  min-width: 76px;
+  max-width: 158px;
+  flex-basis: 76px;
+  font-size: 12px;
+  padding: 0 3px;
+}
+.rack #states {
+  min-width: 78px;
+}
+.rack #full {
+  display: grid;
+  place-items: center;
+}
+.rack #full span {
+  display: none;
+}
+.rack #full svg {
+  display: block;
+}
+.immersive .rack #full span {
+  display: block;
+}
+.immersive .rack #full svg {
+  display: none;
+}
+:is(.rack, #overflow) #fast {
+  border-inline: 1px solid var(--border);
+}
+:is(.rack, #overflow) :is(#back, #fast, #mute) {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 8px;
+}
+.rack :is(#back, #fast) svg {
+  fill: currentColor;
+  stroke: none;
+}
+.mobile #directions {
+  position: relative;
+  display: grid;
+  flex: none;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+#directions button {
+  padding: 0;
+}
+#directions button:focus-visible {
+  outline-offset: -4px;
+}
+.mobile #actions {
+  display: flex;
+  height: calc(var(--key) + 12px);
+  align-items: end;
+  padding: 0;
+  flex: none;
+  margin-block: 0;
+}
+.mobile .short #actions {
+  height: var(--key);
+}
+.mobile .short #actions button:last-child {
+  transform: none;
+}
+.mobile .system {
+  display: block;
+  margin-top: calc(var(--mobile-space) - 4px);
+  width: min(82px, 90%);
+  flex: none;
+  padding: 0;
+  height: 44px;
+  font-weight: 600;
+  border-radius: 24px;
+}
+.mobile #player.padsOff :is(#directions, #actions, .system) {
+  display: none;
+}
+.mobile.immersive #player .side :is(button, select) {
+  color: white;
+  border-color: #667780;
+  background: #20282e;
+}
+.mobile.immersive .side small {
+  color: #dae4df;
+}
+.mobile #player .side button[data-key].pressed {
+  background: #26614c;
+  color: white;
+}
+.mobile.immersive .side :focus-visible {
+  outline-color: #7cd9b7;
+}
+#directions:not([data-input="dpad"]) button {
+  display: none;
+}
+#directions[data-input="floating"] {
+  outline: 2px dashed #67887d;
+  outline-offset: -3px;
+  border-radius: 16px;
+}
+#directions[data-input="fixed"] #stick,
+#directions.engaged #stick {
+  display: grid;
+  position: absolute;
+  left: var(--cx, 50%);
+  top: var(--cy, 50%);
+  transform: translate(-50%, -50%);
+  width: 94%;
+  aspect-ratio: 1;
+  border: 2px solid #749888;
+  border-radius: 50%;
+  background: #81a89530;
+  place-items: center;
+  pointer-events: none;
+}
+#stick i {
+  width: 38%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #397f66;
+  border: 2px solid #8ac8ad;
+  transform: translate(var(--dx, 0px), var(--dy, 0px));
+}
+#directions.engaged #stick i {
+  background: #225440;
+}
+.mobile #player #more.warning {
+  color: #512900;
+  background: #ffd47f;
+  border-color: #bb7a19;
+}
+.mobile #toast:not(:empty) {
+  position: absolute;
+  bottom: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: block;
+  width: max-content;
+  max-width: 96%;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: #152820ee;
+  color: white;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#menu {
+  overflow: hidden;
+}
+#options {
+  overflow: auto;
+  padding: 5px;
+  margin: -5px;
+  overscroll-behavior: contain;
+}
+#options > * + * {
+  margin-top: 12px;
+}
+#overflow,
+#management,
+#menu #display {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+#rateOption:not(:has(select)),
+#volumeOption:not(:has(input)),
+#overflow:empty,
+#feedback:has(#status:empty) {
+  display: none;
+}
+#options button,
+#options select {
+  min-height: 44px;
+}
+#options :is(#states, #profiles) {
+  width: min(100%, 180px);
+  padding: 2px 6px;
+}
+#volumeOption #volume {
+  width: 116px;
+}
+#rateOption #speed {
+  border-radius: 8px;
+}
+#controls label {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+#menu #display span {
+  position: static;
+  clip-path: none;
+  width: auto;
+  height: auto;
+}
+#menu #notice {
+  height: auto;
+  min-height: 44px;
+  flex-wrap: wrap;
+  color: var(--accent);
+  justify-content: space-between;
+}
+#menu #notice.warn {
+  color: #8d3720;
+}
+#menu #status {
+  flex: 1 1 140px;
+  max-height: 24dvh;
+}
+#menu #notice button {
+  background: white;
+  color: inherit;
+}
+#menu #open {
+  min-height: 44px;
+}
+.immersive #menu #open {
+  display: none;
+}
+main:has(.landscape) #menu #display label:first-child {
+  display: none;
+}
+.mobile #guide {
+  top: calc(var(--top) + 8px);
+  max-height: calc(100dvh - 16px - var(--top) - var(--bottom));
 }
 @media (max-width: 365px) {
-  :root {
-    --control: 32px;
-    --edge: max(5px, env(safe-area-inset-left), env(safe-area-inset-right));
-  }
-  nav {
-    gap: 10px;
-  }
-  #tools,
-  .group,
-  #sound {
-    gap: 3px;
-  }
-  #volume {
-    width: 44px;
-  }
   #items .line {
     flex-wrap: wrap;
   }
@@ -789,106 +1005,17 @@ body.immersive {
     flex-basis: 100%;
   }
 }
-@media (orientation: landscape) and (max-height: 540px) {
-  :root {
-    --key: clamp(44px, min(8.4vw, 13.75dvh), 58px);
-    --control: 32px;
-  }
-  header {
-    height: 30px;
-    margin: 0;
-  }
-  nav button {
-    padding: 3px 0;
-    min-height: 28px;
-  }
-  h1 {
-    font-size: 19px;
-  }
-  #player,
-  .immersive #player {
-    height: calc(100dvh - 30px - var(--top) - var(--bottom));
-    grid-template-areas: "pad screen ab" "select library start" "tools tools tools" "notice notice notice";
-    grid-template-columns: calc(3 * var(--key)) minmax(0, 1fr) calc(
-        3 * var(--key)
-      );
-    grid-template-rows: minmax(calc(3 * var(--key)), 1fr) 44px auto 28px;
-    gap: 2px;
-  }
-  body:not(.immersive) #screen {
-    width: 100%;
-    align-self: stretch;
-    container-type: size;
-    padding: 6px;
-    background: none;
-  }
-  body:not(.immersive) #picture {
-    width: min(100cqw, calc(100cqh * var(--ratio)), var(--width));
-    box-shadow: 0 0 0 6px var(--frame);
-    border-radius: 1px;
-  }
-  #select,
-  #start {
-    justify-self: center;
-  }
-  #library {
-    gap: 4px;
-    max-width: 360px;
-  }
-  #open {
-    white-space: nowrap;
-    font-size: 12px;
-    padding-inline: 5px;
-  }
-  #notice {
-    height: 28px;
-  }
-  .immersive #player {
-    height: 100%;
-    grid-template-areas: "pad screen ab" "select screen start" "tools tools tools" "notice notice notice";
-  }
+
+/* Keep a recovery action and the local file button reachable together. */
+#picker:has(#tryOpen:not([hidden])) {
+  overflow: auto;
 }
-@media (orientation: landscape) and (max-width: 560px) {
-  #open .noun {
-    position: absolute;
-    clip-path: inset(50%);
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-  }
+#picker:has(#tryOpen:not([hidden])) #items {
+  min-height: 44px;
 }
-/* Let the summary use the space between Select and Start independently
-   of the wider D-pad and action buttons above them. */
-@media (orientation: landscape) and (width < 500px) {
-  body:not(.immersive) #player {
-    grid-template-columns: 48px auto minmax(0, 1fr) auto 48px;
-    grid-template-areas:
-      "pad pad screen ab ab"
-      "select library library library start"
-      "tools tools tools tools tools"
-      "notice notice notice notice notice";
-  }
-  body:not(.immersive) .system {
-    min-width: 0;
-    width: 100%;
-    padding-inline: 2px;
-    font-size: 12px;
-  }
-  #library #profiles {
-    width: 72px;
-  }
+.mobile :is(#items, #options) select {
+  min-height: 44px;
 }
-/* Use the sides of a landscape tablet for touch even with browser chrome hidden. */
-@media (orientation: landscape) and (min-height: 541px) and (pointer: coarse),
-  (orientation: landscape) and (min-height: 541px) and (max-width: 850px) {
-  .immersive #player {
-    grid-template-columns: calc(3 * var(--key)) minmax(0, 1fr) calc(
-        3 * var(--key)
-      );
-    grid-template-rows: 1fr 44px auto 32px;
-    grid-template-areas: "pad screen ab" "select screen start" "tools tools tools" "notice notice notice";
-  }
-  .immersive .system {
-    justify-self: center;
-  }
+.mobile #items label:has(input[type="checkbox"]) {
+  min-height: 44px;
 }
