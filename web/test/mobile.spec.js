@@ -779,18 +779,21 @@ async function checkpoint(p) {
   });
 }
 
-async function abortNextWrite(p, prefix) {
-  await p.evaluate((prefix) => {
-    const put = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function (data, key) {
-      const request = put.call(this, data, key);
-      if (key.startsWith(prefix)) {
-        IDBObjectStore.prototype.put = put;
-        request.onsuccess = () => this.transaction.abort();
-      }
-      return request;
-    };
-  }, prefix);
+async function abortNextWrite(p, prefix, occurrence = 1) {
+  await p.evaluate(
+    ([prefix, occurrence]) => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (data, key) {
+        const request = put.call(this, data, key);
+        if (key.startsWith(prefix) && --occurrence === 0) {
+          IDBObjectStore.prototype.put = put;
+          request.onsuccess = () => this.transaction.abort();
+        }
+        return request;
+      };
+    },
+    [prefix, occurrence],
+  );
 }
 
 test("successful Pause and Play resume periodic checkpoints without Retry", async ({
@@ -932,6 +935,50 @@ test("an aborted removal warning clears only after deleting the same game", asyn
   await p.tap("#more");
   await expect(p.locator("#status")).toBeEmpty();
   await expect(p.locator("#retry")).toBeHidden();
+});
+
+test("removing a failed replacement preserves independent Save and checkpoint warnings", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#open");
+  await p.locator("#items input").setInputFiles("../target/fixtures/color.gb");
+  await expect(p.locator("#picker")).toBeHidden();
+  await p.tap("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await abortSave(p);
+
+  await p.tap("#open");
+  // The first auto write flushes color.gb. Abort the staged dmg.gb write.
+  await abortNextWrite(p, "auto", 2);
+  await p.getByText("dmg.gb").tap();
+  await expect(p.locator("#error")).toContainText("Could not open dmg.gb");
+  await p.tap("#close");
+  await abortNextWrite(p, "auto");
+  await p.tap("#play");
+  const status = p.locator("#status");
+  await expect(status).toContainText("Checkpoint failed");
+  await p.tap("#open");
+  p.once("dialog", (d) => d.accept());
+  await p
+    .locator("#items .line")
+    .filter({ hasText: "dmg.gb" })
+    .getByText("Remove")
+    .tap();
+  await expect(p.locator("#tryOpen")).toBeHidden();
+  await expect(status).toHaveText(
+    "Save failed. Storage write aborted Checkpoint failed. Storage write aborted",
+  );
+  await p.tap("#close");
+  await p.tap("#more");
+  await p.getByRole("button", { name: "Retry checkpoint" }).tap();
+  await expect(status).toContainText("Checkpoint saved");
+  await expect(status).toContainText("Save failed");
+  await p.tap("#done");
+  await p.tap("#save");
+  await expect(status).toHaveText("State saved");
+  await expect(p.locator("#more")).toHaveText("More");
+  await expect(p.locator("#name")).toHaveText("color.gb");
 });
 
 test("only committing removal of the failed ROM retires its open retry", async ({
@@ -1340,6 +1387,56 @@ async function delaySave(p, selector = "#save") {
   await p.tap(selector);
   await p.waitForFunction(() => !!window.finishSave);
 }
+
+test("a delayed Save retry clears the open picker warning and More together", async ({
+  page: p,
+}) => {
+  await play(p);
+  await abortSave(p);
+  await delaySave(p);
+  await p.tap("#states");
+  await expect(p.locator("#error")).toHaveText(
+    "Save failed. Storage write aborted",
+  );
+  await expect(p.locator("#more")).toHaveText("More!");
+  await expect(p.locator("#newState")).toHaveClass(/chosen/);
+  await p.evaluate(() => window.finishSave());
+  await expect(p.locator("#items .chosen img")).toHaveCount(1);
+  await expect(p.locator("#status")).toHaveText("State saved");
+  await expect(p.locator("#more")).toHaveText("More");
+  await expect(p.locator("#error")).toBeEmpty();
+  await expect(p.locator("#close")).toBeFocused();
+});
+
+test("a delayed Save retry keeps the picker checkpoint warning, focus and scroll", async ({
+  page: p,
+}) => {
+  await play(p);
+  for (let count = 1; count <= 4; count++) {
+    await p.tap("#save");
+    await p.tap("#states");
+    await expect(p.locator("#items img")).toHaveCount(count);
+    await p.tap(count < 4 ? "#newState" : "#close");
+    await expect(p.locator("#picker")).toBeHidden();
+  }
+  await abortNextWrite(p, "auto");
+  await p.tap("#play");
+  await expect(p.locator("#status")).toContainText("Checkpoint failed");
+  await abortSave(p);
+  await delaySave(p);
+  await p.tap("#states");
+  const error = p.locator("#error");
+  await expect(error).toContainText("Save failed");
+  const remove = p.getByText("Remove", { exact: true }).first();
+  await remove.focus();
+  const items = p.locator("#items");
+  await items.evaluate((e) => (e.scrollTop = 24));
+  await p.evaluate(() => window.finishSave());
+  await expect(error).toHaveText("Checkpoint failed. Storage write aborted");
+  await expect(p.locator("#more")).toHaveText("More!");
+  await expect(remove).toBeFocused();
+  await expect(items).toHaveJSProperty("scrollTop", 24);
+});
 
 test("a queued checkpoint retry preserves a Save failure raised after the tap", async ({
   page: p,
