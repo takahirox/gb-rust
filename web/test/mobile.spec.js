@@ -665,25 +665,25 @@ async function checkpoint(p) {
   });
 }
 
-async function abortNextCheckpoint(p) {
-  await p.evaluate(() => {
+async function abortNextWrite(p, prefix) {
+  await p.evaluate((prefix) => {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (data, key) {
       const request = put.call(this, data, key);
-      if (key === "auto") {
+      if (key.startsWith(prefix)) {
         IDBObjectStore.prototype.put = put;
         request.onsuccess = () => this.transaction.abort();
       }
       return request;
     };
-  });
+  }, prefix);
 }
 
 test("successful Pause and Play resume periodic checkpoints without Retry", async ({
   page: p,
 }) => {
   await play(p);
-  await abortNextCheckpoint(p);
+  await abortNextWrite(p, "auto");
   await p.tap("#play");
   await expect(p.locator("#status")).toContainText("Storage write aborted");
   await expect(p.locator("#play")).toHaveText("Pause");
@@ -927,6 +927,92 @@ async function selectedSnapshot(p) {
   });
 }
 
+async function abortSave(p) {
+  await abortNextWrite(p, "state/");
+  await p.tap("#save");
+  await expect(p.locator("#status")).toContainText(
+    "Save failed. Storage write aborted",
+  );
+  await expect(p.locator("#more")).toHaveText("More!");
+}
+
+for (const recovery of ["Pause and Play", "Load"])
+  test(`periodic checkpoints continue after repeating an aborted Save and using ${recovery}`, async ({
+    page: p,
+  }) => {
+    await play(p);
+    await p.tap("#save");
+    await expect(p.locator("#load")).toBeEnabled();
+    const original = await selectedSnapshot(p);
+    await abortSave(p);
+    expect(await selectedSnapshot(p)).toBe(original);
+    await p.tap("#save");
+    await expect(p.locator("#status")).toHaveText("State saved");
+    await expect(p.locator("#more")).toHaveText("More");
+    const replacement = await selectedSnapshot(p);
+    expect(replacement).not.toBe(original);
+    if (recovery === "Load") {
+      await p.tap("#load");
+      await expect(p.locator("#status")).toContainText("State loaded");
+    } else {
+      await p.tap("#play");
+      await expect(p.locator("#play")).toHaveText("Play");
+      await p.tap("#play");
+    }
+    await expect(p.locator("#play")).toHaveText("Pause");
+    const resumed = await checkpoint(p);
+    await expect
+      .poll(async () => (await checkpoint(p)).token, { timeout: 8000 })
+      .not.toBe(resumed.token);
+    expect(await selectedSnapshot(p)).toBe(replacement);
+    await expect(p.locator("#more")).toHaveText("More");
+    await expect(p.locator("#retry")).toBeHidden();
+  });
+
+test("autosaves and a Save to another slot leave an aborted Save unresolved", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  const original = await selectedSnapshot(p);
+  await abortSave(p);
+  const before = await checkpoint(p);
+  await expect
+    .poll(async () => (await checkpoint(p)).token, { timeout: 8000 })
+    .not.toBe(before.token);
+  expect(await selectedSnapshot(p)).toBe(original);
+  await p.tap("#states");
+  await p.tap("#newState");
+  await expect(p.locator("#load")).toBeDisabled();
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await expect(p.locator("#status")).toContainText("State saved");
+  await expect(p.locator("#status")).toContainText("Storage write aborted");
+  await expect(p.locator("#more")).toHaveText("More!");
+});
+
+test("repeating a failed first Save clears only its own warning", async ({
+  page: p,
+}) => {
+  await play(p);
+  await abortNextWrite(p, "auto");
+  await p.tap("#play");
+  const status = p.locator("#status");
+  await expect(status).toContainText("Checkpoint failed");
+  await abortSave(p);
+  await expect(p.locator("#load")).toBeDisabled();
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await expect(status).toContainText("State saved");
+  await expect(status).not.toContainText("Save failed");
+  await expect(status).toContainText("Checkpoint failed");
+  await expect(p.locator("#more")).toHaveText("More!");
+  await p.tap("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await expect(p.locator("#more")).toHaveText("More");
+});
+
 test("failed Load survives notifications and autosaves until the selected state is retried", async ({
   page: p,
 }) => {
@@ -956,7 +1042,7 @@ test("failed Load survives notifications and autosaves until the selected state 
 });
 
 async function abortLoad(p) {
-  await abortNextCheckpoint(p);
+  await abortNextWrite(p, "auto");
   await p.tap("#load");
   await expect(p.locator("#status")).toHaveText(
     "Load failed. Storage write aborted",
@@ -979,7 +1065,7 @@ test("aborted Load keeps paused progress until Retry load commits the selected s
   await abortLoad(p);
   expect(await checkpoint(p)).toEqual(before);
   // A later flush failure and recovery must leave the Load request intact.
-  await abortNextCheckpoint(p);
+  await abortNextWrite(p, "auto");
   await p.tap("#play");
   await expect(p.locator("#status")).toContainText("Checkpoint failed");
   await p.tap("#mute");

@@ -19,7 +19,6 @@ let core,
   playing = false,
   operation = null,
   away = null,
-  failure = null,
   settings = {
     volume: 100,
     muted: false,
@@ -118,13 +117,21 @@ const mode = (info) =>
   (settings.border && isSgb(info[0]) ? 1 : 0) |
   (settings.palette === "Green" ? 2 : 0);
 
+const failures = new Map();
 let toastTimer, pendingOpen, pendingLoad;
 function say(text = "", current) {
   // An overwrite can retire the focused retry while More is still modal.
-  if (!pendingLoad && document.activeElement === $("retryLoad"))
+  if (
+    (!pendingLoad && document.activeElement === $("retryLoad")) ||
+    (!failures.size &&
+      document.activeElement ===
+        (pendingOpen ? $("retryCheckpoint") : $("retry")))
+  )
     (menu.open ? $("done") : canvas).focus({ preventScroll: true });
   // Announce the latest result first, keeping other recovery actions available.
-  const warnings = [failure, pendingLoad, pendingOpen].filter(Boolean);
+  const warnings = [...failures.values(), pendingLoad, pendingOpen].filter(
+    Boolean,
+  );
   const message = [
     text,
     ...warnings.filter((w) => w !== current).map((w) => w.message),
@@ -138,13 +145,13 @@ function say(text = "", current) {
   }
   status.tabIndex = message ? 0 : -1;
   status.title = message;
-  $("retry").hidden = !pendingOpen && !failure;
+  $("retry").hidden = !pendingOpen && !failures.size;
   $("retry").textContent = pendingOpen
     ? "Retry open"
     : db.meta
       ? "Retry checkpoint"
       : "Retry";
-  $("retryCheckpoint").hidden = !pendingOpen || !failure;
+  $("retryCheckpoint").hidden = !pendingOpen || !failures.size;
   $("retryLoad").hidden = !pendingLoad;
   $("tryOpen").hidden = !pendingOpen || picker.dataset.view !== "library";
   $("retry").title = pendingOpen
@@ -161,7 +168,7 @@ function say(text = "", current) {
   }
 }
 function problem(e) {
-  const current = [pendingOpen, pendingLoad, failure].find(
+  const current = [pendingOpen, pendingLoad, ...failures.values()].find(
     (w) => w?.error === e,
   );
   const msg = current?.message || e.message || String(e);
@@ -176,8 +183,7 @@ function problem(e) {
   } else if (menu.open) {
     if (opening) $("retry").focus();
     else if (pendingLoad && current === pendingLoad) $("retryLoad").focus();
-    else if (failure && current === failure)
-      (pendingOpen ? $("retryCheckpoint") : $("retry")).focus();
+    else if (current) (pendingOpen ? $("retryCheckpoint") : $("retry")).focus();
   } else if (opening) {
     revealGame();
     (document.body.classList.contains("mobile") ? $("more") : $("retry")).focus(
@@ -198,7 +204,7 @@ async function openGame(fn, name, hash) {
   try {
     await fn();
     pendingOpen = null;
-    failure = null;
+    failures.clear();
     menu.close("game");
     revealGame();
     canvas.focus({ preventScroll: true });
@@ -263,21 +269,28 @@ async function run(fn, background = false) {
     if (pending.length) run(...pending.shift());
   }
 }
-async function write(meta, changes = [], action = "Save") {
+async function write(meta, changes = [], action = "Save", saveTarget) {
   meta.settings = { ...settings };
+  // A new slot has a null target until its first successful Save.
+  const manual = saveTarget !== undefined;
+  const failureKey = manual ? "state/" + saveTarget : action;
   try {
     await db.write(meta, changes);
   } catch (e) {
     // Load owns its entire staged transaction, including recovery.
     if (action !== "Load")
-      failure = { action, error: e, message: action + " failed. " + e.message };
+      failures.set(failureKey, {
+        error: e,
+        message: action + " failed. " + e.message,
+      });
     throw e;
   }
-  // Only a new checkpoint resolves a failed flush. Keep unrelated warnings.
+  // Only a committed checkpoint or a repeat Save to the same slot recovers
+  // its respective failure. Keep unrelated warnings and retries available.
   const recovered =
-    failure?.action === "Checkpoint" &&
-    (action === "Checkpoint" || action === "Load");
-  if (recovered) failure = null;
+    (manual && failures.delete(failureKey)) ||
+    ((action === "Checkpoint" || action === "Load") &&
+      failures.delete("Checkpoint"));
   // Only a committed change of target or slot contents invalidates Retry.
   const replaced =
     pendingLoad &&
@@ -287,7 +300,7 @@ async function write(meta, changes = [], action = "Save") {
   if (
     recovered ||
     replaced ||
-    (!failure && !pendingOpen && !pendingLoad && !menu.open)
+    (!failures.size && !pendingOpen && !pendingLoad && !menu.open)
   )
     say();
 }
@@ -499,7 +512,7 @@ async function start({
   active = session;
   pendingOpen = null;
   pendingLoad = null;
-  failure = null;
+  failures.clear();
   playing = play;
   history.clear();
   dirty = false;
@@ -516,7 +529,7 @@ function dialog(title, view = "saves") {
   $("error").textContent =
     view === "library" && pendingOpen
       ? pendingOpen.message
-      : failure?.message || "";
+      : [...failures.values()].map((f) => f.message).join(" ");
   $("tryOpen").hidden = !pendingOpen || view !== "library";
   picker.querySelector(".local")?.remove();
   $("options").insertBefore($("controls"), $("togglePads"));
@@ -688,7 +701,7 @@ function retryCheckpoint() {
   run(async () => {
     if (!db.meta) await init();
     else await flush();
-    failure = null;
+    failures.clear();
     say("Storage ready. Repeat any failed action.");
     (menu.open ? $("done") : canvas).focus({ preventScroll: true });
   });
@@ -758,7 +771,8 @@ function preview(data) {
 async function storeState(imported) {
   const meta = structuredClone(db.meta),
     p = profile(game(meta));
-  const id = (!imported && p.target) || uid();
+  const target = imported ? undefined : p.target;
+  const id = target || uid();
   if (imported) {
     core.stage(active.rom, game().model, active.boot);
     core.restore(imported, true);
@@ -769,7 +783,12 @@ async function storeState(imported) {
   const state = { id, token: uid(), label: new Date().toLocaleString(), image };
   p.states.unshift(state);
   p.target = id;
-  await write(meta, [["state/" + id, imported || core.snapshot()]]);
+  await write(
+    meta,
+    [["state/" + id, imported || core.snapshot()]],
+    "Save",
+    target,
+  );
   if (imported) picker.close();
   else if (picker.open && picker.dataset.view === "states") {
     // The picker may have opened during this background write. Leave the
@@ -986,7 +1005,14 @@ addEventListener("pageshow", (e) => {
 addEventListener("pagehide", depart);
 addEventListener("blur", release);
 setInterval(() => {
-  if (!operation && dirty && !failure && !document.hidden) run(flush, true);
+  if (
+    !operation &&
+    dirty &&
+    db.meta &&
+    !failures.has("Checkpoint") &&
+    !document.hidden
+  )
+    run(flush, true);
 }, 5000);
 function loop(t) {
   requestAnimationFrame(loop);
@@ -1027,7 +1053,7 @@ async function init() {
   core ??= await machine();
   await db.open();
   Object.assign(settings, db.meta.settings);
-  failure = null;
+  failures.clear();
   say();
   const entry = db.meta.last;
   if (entry && db.meta.library[entry.hash]) {
@@ -1049,10 +1075,10 @@ run(async () => {
     await init();
   } catch (e) {
     if (!db.meta) {
-      failure = {
+      failures.set("Init", {
         error: e,
         message: "Player or storage unavailable. " + e.message,
-      };
+      });
     }
     throw e;
   }
