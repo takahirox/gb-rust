@@ -122,6 +122,14 @@ const failures = new Map();
 const removalFailures = new Map();
 const writeFailures = () => [...failures.values(), ...removalFailures.values()];
 let toastTimer, pendingOpen, pendingLoad;
+let pickerWarnings = [];
+function showPickerWarnings(warnings) {
+  pickerWarnings = warnings;
+  const error = $("error");
+  if (!warnings.length && document.activeElement === error)
+    $("close").focus({ preventScroll: true });
+  error.textContent = warnings.map((w) => w.message).join(" ");
+}
 function say(text = "", current) {
   // An overwrite can retire the focused retry while More is still modal.
   if (
@@ -135,6 +143,12 @@ function say(text = "", current) {
   const warnings = [...writeFailures(), pendingLoad, pendingOpen].filter(
     Boolean,
   );
+  // Retire resolved warnings in place, leaving unrelated picker errors alone.
+  if (picker.open && !current && pickerWarnings.length) {
+    const remaining = pickerWarnings.filter((w) => warnings.includes(w));
+    if (remaining.length !== pickerWarnings.length)
+      showPickerWarnings(remaining);
+  }
   const message = [
     text,
     ...warnings.filter((w) => w !== current).map((w) => w.message),
@@ -179,6 +193,7 @@ function problem(e) {
   $("notice").classList.add("warn");
   const opening = pendingOpen && current === pendingOpen;
   if (picker.open) {
+    pickerWarnings = current ? [current] : [];
     $("error").textContent = msg;
     $("error").scrollTop = 0;
     if ($("model") && active) $("model").value = game().model;
@@ -272,7 +287,7 @@ async function run(fn, background = false) {
     if (pending.length) run(...pending.shift());
   }
 }
-async function write(meta, changes = [], action = "Save", target) {
+async function write(meta, changes, action, target) {
   meta.settings = { ...settings };
   const errors = action === "Remove" ? removalFailures : failures;
   // New state (null) is a distinct target for both selection and Save.
@@ -280,8 +295,8 @@ async function write(meta, changes = [], action = "Save", target) {
   try {
     await db.write(meta, changes);
   } catch (e) {
-    // Load owns its entire staged transaction, including recovery.
-    if (action !== "Load")
+    // Open and Load own their staged transactions and retry warnings.
+    if (action !== "Load" && action !== "Open")
       errors.set(failureKey, {
         error: e,
         message: action + " failed. " + e.message,
@@ -434,7 +449,7 @@ function newProfile(g) {
   return p;
 }
 async function start({
-  rom = active?.rom,
+  rom: openRom,
   name = active?.name,
   model,
   firmware,
@@ -444,6 +459,7 @@ async function start({
   remember = false,
   reset = false,
 } = {}) {
+  const rom = openRom ?? active.rom;
   const hash = await identify(rom);
   if (resume && hash !== db.meta.last.hash)
     throw Error("Remembered game changed");
@@ -514,7 +530,7 @@ async function start({
   const play = resume ? meta.last.play : reset ? playing : true;
   if (!resume) {
     checkpoint(meta, changes, session, true, play);
-    await write(meta, changes);
+    await write(meta, changes, openRom ? "Open" : "Restart");
   }
   core.commit();
   active = session;
@@ -534,12 +550,9 @@ function dialog(title, view = "saves") {
   release();
   picker.dataset.view = view;
   $("heading").textContent = title;
-  $("error").textContent =
-    view === "library" && pendingOpen
-      ? pendingOpen.message
-      : writeFailures()
-          .map((f) => f.message)
-          .join(" ");
+  showPickerWarnings(
+    view === "library" && pendingOpen ? [pendingOpen] : writeFailures(),
+  );
   $("tryOpen").hidden = !pendingOpen || view !== "library";
   picker.querySelector(".local")?.remove();
   $("options").insertBefore($("controls"), $("togglePads"));
