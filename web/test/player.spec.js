@@ -1955,8 +1955,12 @@ test("native fullscreen across sizes, dialogs, quota recovery, Escape and normal
     await capture(p, "native-warning-" + width);
     await p.evaluate(() => (window.fail = false));
     await p.click("#retry");
-    await expect(p.locator("#retry")).toBeHidden();
+    await expect(p.locator("#status")).toContainText("Checkpoint saved");
+    await expect(p.locator("#status")).toContainText("Save failed");
     await dismissMenu(p);
+    await p.click("#save");
+    await expect(p.locator("#status")).toHaveText("State saved");
+    await expect(p.locator("#retry")).toBeHidden();
     await p.keyboard.press("Escape");
     await expect
       .poll(() => p.evaluate(() => !!document.fullscreenElement))
@@ -2143,9 +2147,13 @@ test("rejected native request falls back, releases holds and keeps long failures
     if (!full) await dismissMenu(p);
   }
   await p.click("#retry");
-  await expect(p.locator("#retry")).toBeHidden();
+  await expect(p.locator("#status")).toContainText("Checkpoint saved");
+  await expect(p.locator("#status")).toContainText("Check backups.");
   await dismissMenu(p);
   await expect(p.locator("#load")).toBeDisabled();
+  await p.click("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await expect(p.locator("#retry")).toBeHidden();
   await p.locator("canvas").focus();
   await p.keyboard.down("f");
   await expect(p.locator("#fast")).toHaveAttribute("aria-pressed", "true");

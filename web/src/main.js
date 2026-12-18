@@ -709,10 +709,13 @@ function retryOpen() {
 }
 function retryCheckpoint() {
   run(async () => {
+    const savingGame = !!db.meta && !!active;
+    // A Save can fail while this retry is queued. Let write() clear only
+    // the checkpoint warning and init() handle storage initialization.
     if (!db.meta) await init();
     else await flush();
-    failures.clear();
-    say("Storage ready. Repeat any failed action.");
+    const result = savingGame ? "Checkpoint saved." : "Storage ready.";
+    say(result + " Repeat any failed action.");
     (menu.open ? $("done") : canvas).focus({ preventScroll: true });
   });
 }
