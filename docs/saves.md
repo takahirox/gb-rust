@@ -51,10 +51,20 @@ the backup as a separate profile. Retry is useful for temporary failures or
 after freeing space. A failed flush keeps the previous durable transaction
 and live machine. A failed manual save must be repeated after recovery.
 A denied database prevents opening games until access is restored.
+A failed game selection leaves the staged replacement inactive. Retry in the
+picker or More repeats the attempted open. Choose another game to supersede
+it. A temporary read failure on startup also allows Retry. Quick Save takes
+a preview and snapshot in one turn on the serialized write queue. Input and
+emulation continue while IndexedDB commits. A queued action cannot cross a
+game, profile or target change.
 
-The browser may evict data. **Settings → Request persistent storage** can
-reduce that risk if granted. It cannot protect against data clearing, device
-loss or interrupted writes. An abrupt shutdown can lose the interval since
+The browser may evict data. Once per page, a user opening a game or using
+Save triggers a best-effort check and request for persistence. Automatic
+resume and checkpoints never request it. **Settings → Request persistent
+storage** lets you ask explicitly and see the result. Permission applies
+to the origin (scheme, host and port), so sibling projects on the same
+origin can share it. A grant can reduce eviction. It cannot protect against
+data clearing, device loss or interrupted writes. An abrupt shutdown can lose the interval since
 the last successful transaction. Private browsing, other origins, other
 browser profiles and installed apps may use separate or temporary storage.
 

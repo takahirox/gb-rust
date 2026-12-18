@@ -11,6 +11,23 @@ const keys = {
   KeyR: 256,
   KeyF: 512,
 };
+// Clockwise, starting on the positive X axis. Positive Y points down.
+const sectors = [1, 9, 8, 10, 2, 6, 4, 5];
+export function joystickMask(x, y, previous = 0) {
+  if (Math.hypot(x, y) < (previous ? 8 : 12)) return 0;
+  const angle = (Math.atan2(y, x) * 180) / Math.PI + 360;
+  const delta = ((angle - 45 * sectors.indexOf(previous) + 540) % 360) - 180;
+  if (previous && Math.abs(delta) <= 27.5) return previous;
+  return sectors[Math.round(angle / 45) % 8];
+}
+function inside(r, e) {
+  return (
+    e.clientX >= r.left &&
+    e.clientX < r.right &&
+    e.clientY >= r.top &&
+    e.clientY < r.bottom
+  );
+}
 export function controls(enabled) {
   const held = new Map();
   const pointers = new Map();
@@ -33,14 +50,119 @@ export function controls(enabled) {
     for (const n of held.values()) mask |= n;
     pressed(mask);
   }
+  const pad = document.getElementById("directions");
+  let stick;
+  const contacts = new Map();
+  const action = (e) =>
+    e.target.closest?.("#directions,button,select,input,canvas,a,label");
+  function resetStick() {
+    stick = null;
+    pad.classList.remove("engaged");
+    for (const name of ["cx", "cy", "dx", "dy"])
+      pad.style.removeProperty("--" + name);
+  }
+  function end(id) {
+    if (stick?.id === id) resetStick();
+    pointers.delete(id);
+    set(id, 0);
+  }
   function clear() {
-    for (const [id, b] of pointers) {
-      if (b.hasPointerCapture(id)) b.releasePointerCapture(id);
+    contacts.clear();
+    for (const [id, { node }] of pointers) {
+      if (node.hasPointerCapture(id)) node.releasePointerCapture(id);
     }
+    resetStick();
     pointers.clear();
     held.clear();
     set("", 0);
   }
+  // A change of safe edges can translate every button without resizing it.
+  function valid(node, r) {
+    const next = node.getBoundingClientRect();
+    return ["x", "y", "width", "height"].every((k) => r[k] === next[k]);
+  }
+  function checkGeometry() {
+    for (const [id, { node, rect }] of pointers) {
+      // Releasing pending capture before gotpointercapture may issue no
+      // lostpointercapture event at all.
+      if (!node.hasPointerCapture(id)) end(id);
+      else if (!valid(node, rect)) {
+        clear();
+        break;
+      }
+    }
+  }
+  // Give Chromium a clickable target across the entire surface (including
+  // joystick edges and D-pad corners) before it adjusts wide touch hits.
+  pad.onclick = (e) => e.preventDefault();
+  function reject(e) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+  addEventListener(
+    "pointerdown",
+    (e) => {
+      if (e.pointerType !== "touch") return;
+      const node = action(e);
+      contacts.delete(e.pointerId);
+      if (!node) {
+        // Preserve a deliberate tap on the library dialog backdrop.
+        if (e.target.id === "picker") contacts.set(e.pointerId, { node: null });
+        return;
+      }
+      const rect = node.getBoundingClientRect();
+      if (!inside(rect, e)) return reject(e);
+      contacts.set(e.pointerId, { node, rect });
+    },
+    true,
+  );
+  addEventListener(
+    "pointermove",
+    (e) => {
+      const contact = contacts.get(e.pointerId);
+      if (contact?.rect && !inside(contact.rect, e))
+        contacts.delete(e.pointerId);
+    },
+    true,
+  );
+  addEventListener("pointercancel", (e) => contacts.delete(e.pointerId), true);
+  addEventListener(
+    "pointerup",
+    (e) => {
+      const contact = contacts.get(e.pointerId);
+      if (!contact) return;
+      const { node, rect } = contact;
+      // Drop contacts that produce no compatibility click (e.g. multitouch).
+      setTimeout(() => {
+        if (contacts.get(e.pointerId) === contact) contacts.delete(e.pointerId);
+      }, 800);
+      if (!node) return;
+      if (!inside(rect, e) || !valid(node, rect)) contacts.delete(e.pointerId);
+      // Non-primary fingers don't reliably generate compatibility clicks.
+      else if (!e.isPrimary && node.matches("#save,#load,#more,#full")) {
+        contacts.delete(e.pointerId);
+        node.click();
+      }
+    },
+    true,
+  );
+  addEventListener(
+    "click",
+    (e) => {
+      if (e.pointerType !== "touch") return;
+      const contact = contacts.get(e.pointerId);
+      contacts.delete(e.pointerId);
+      if (contact && !contact.node && e.target.id === "picker") return;
+      if (
+        !contact?.node ||
+        contact.node !== action(e) ||
+        !inside(contact.rect, e) ||
+        !valid(contact.node, contact.rect)
+      )
+        reject(e);
+    },
+    true,
+  );
   addEventListener("keydown", (e) => {
     if (e.code === "Tab" && e.shiftKey) {
       // Shift may already be holding Select when keyboard navigation starts.
@@ -66,39 +188,72 @@ export function controls(enabled) {
     }
   });
   addEventListener("keyup", (e) => set(e.code, 0));
-  for (const b of buttons) {
-    const pad = +b.dataset.key < 16 ? b.parentElement : null;
-    function move(e) {
-      if (!enabled() || !b.hasPointerCapture(e.pointerId)) return;
-      let value = +b.dataset.key;
-      if (pad) {
-        const r = pad.getBoundingClientRect();
-        const x = (e.clientX - r.left) / r.width - 0.5,
-          y = (e.clientY - r.top) / r.height - 0.5;
-        value =
-          (x < -0.14 ? 2 : x > 0.14 ? 1 : 0) |
-          (y < -0.14 ? 4 : y > 0.14 ? 8 : 0);
-      }
-      set(e.pointerId, value);
+  function move(e) {
+    const id = e.pointerId,
+      owner = pointers.get(id);
+    if (!owner || !enabled()) return;
+    if (!owner.node.hasPointerCapture(id)) return end(id);
+    if (!valid(owner.node, owner.rect)) return clear();
+    if (owner.node !== pad) return;
+    const { x, y, width: w, height: h } = owner.rect;
+    const px = e.clientX - x,
+      py = e.clientY - y;
+    if (stick?.id === id) {
+      const dx = px - stick.x,
+        dy = py - stick.y;
+      const scale = Math.min(1, w / 4 / Math.hypot(dx, dy));
+      const clamp = (v) => Math.max(0.18 * w, Math.min(0.82 * w, v));
+      pad.style.setProperty(
+        "--dx",
+        clamp(stick.x + dx * scale) - stick.x + "px",
+      );
+      pad.style.setProperty(
+        "--dy",
+        clamp(stick.y + dy * scale) - stick.y + "px",
+      );
+      set(id, joystickMask(dx, dy, held.get(id)));
+    } else {
+      set(
+        id,
+        (px < 0.36 * w ? 2 : px > 0.64 * w ? 1 : 0) |
+          (py < 0.36 * h ? 4 : py > 0.64 * h ? 8 : 0),
+      );
     }
-    b.onpointerdown = (e) => {
-      if (!enabled()) return;
-      e.preventDefault();
-      b.setPointerCapture(e.pointerId);
-      pointers.set(e.pointerId, b);
-      move(e);
-    };
-    b.onpointermove = move;
-    b.onpointerup =
-      b.onpointercancel =
-      b.onlostpointercapture =
+  }
+  function down(e) {
+    const node = e.currentTarget,
+      rect = node.getBoundingClientRect(),
+      id = e.pointerId;
+    if (!enabled() || !inside(rect, e) || (node === pad && stick)) return;
+    e.preventDefault();
+    node.setPointerCapture(id);
+    pointers.set(id, { node, rect });
+    if (node !== pad) return set(id, +node.dataset.key);
+    if (pad.dataset.input !== "dpad") {
+      const floating = pad.dataset.input === "floating";
+      const x = floating ? e.clientX - rect.x : rect.width / 2;
+      const y = floating ? e.clientY - rect.y : rect.height / 2;
+      stick = { id, x, y };
+      pad.style.setProperty("--cx", x + "px");
+      pad.style.setProperty("--cy", y + "px");
+      pad.classList.add("engaged");
+    }
+    move(e);
+  }
+  for (const node of [pad, ...buttons.filter((b) => !pad.contains(b))]) {
+    node.onpointerdown = down;
+    node.onpointermove = move;
+    node.onpointerup =
+      node.onpointercancel =
+      node.onlostpointercapture =
         (e) => {
-          pointers.delete(e.pointerId);
-          set(e.pointerId, 0);
+          if (pointers.get(e.pointerId)?.node === node) end(e.pointerId);
         };
-    b.oncontextmenu = (e) => e.preventDefault();
+    node.oncontextmenu = (e) => e.preventDefault();
+  }
+  for (const b of buttons) {
     b.onkeydown = (e) => {
-      if (enabled() && ["Space", "Enter"].includes(e.code)) {
+      if (!e.repeat && enabled() && ["Space", "Enter"].includes(e.code)) {
         e.preventDefault();
         set(e.code, +b.dataset.key);
       }
@@ -111,6 +266,7 @@ export function controls(enabled) {
   return {
     clear,
     sample(rumble) {
+      checkGeometry();
       let mask = 0;
       for (const n of held.values()) mask |= n;
       let pads = mask & 255,

@@ -13,7 +13,7 @@ const file = async (p, label, buffer, name = "star.gb") => {
 async function open(p, id = "dmg") {
   await p.click("#open");
   await file(p, "Open local game…", fixture(id));
-  await expect(p.locator("dialog")).not.toBeVisible();
+  await expect(p.locator("#picker")).not.toBeVisible();
   await expect(p.locator("#play")).toHaveText("Pause");
   await p.waitForTimeout(160);
 }
@@ -30,10 +30,20 @@ const getFile = async (p, text) => {
   await p.getByText(text, { exact: true }).first().click();
   return fs.readFileSync(await (await download).path());
 };
+// Compact layouts put only controls that don't fit in the More dialog.
+async function tool(p, selector) {
+  await settle(p);
+  if (!(await p.locator(selector).isVisible())) await p.click("#more");
+  await p.click(selector);
+}
+async function dismissMenu(p) {
+  if (await p.locator("#menu").isVisible()) await p.click("#done");
+}
 async function data(p) {
-  await p.click("#profiles");
+  await tool(p, "#profiles");
   const bytes = await getFile(p, "Export current save data");
   await p.click("#close");
+  await dismissMenu(p);
   return bytes;
 }
 const views = [
@@ -51,11 +61,21 @@ async function capture(p, id) {
   const filePath = "../target/screens/" + id + ".png";
   await p.screenshot({ path: filePath });
 }
+async function settle(p) {
+  await p.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+}
 async function geometry(p, width, height, full) {
+  await settle(p);
+  await p.evaluate(() => scrollTo(0, 0));
   const info = await p.evaluate(() => {
     const boxes = {};
     for (const el of document.querySelectorAll(
-      "#screen,#tools,#notice,#library,#directions,#actions,.system,#tools button,#tools input,#tools select,#open,#profiles,canvas",
+      "#screen,#tools,#notice,#library,#directions,#actions,.system,#tools button,#tools input,#tools select,#open,#profiles,canvas,.rack button,.rack input,.rack select,#launch",
     )) {
       const { x, y, right, bottom, width, height } = el.getBoundingClientRect();
       if (width && height)
@@ -73,7 +93,9 @@ async function geometry(p, width, height, full) {
     expect(r.x, k).toBeGreaterThanOrEqual(-1);
     expect(r.right, k).toBeLessThanOrEqual(width + 1);
     expect(r.y, k).toBeGreaterThanOrEqual(-1);
-    expect(r.bottom, k).toBeLessThanOrEqual(height + 1);
+    if (width <= 850 && ["open", "library"].includes(k))
+      expect(r.y).toBeGreaterThanOrEqual(height);
+    else expect(r.bottom, k).toBeLessThanOrEqual(height + 1);
   }
   const elements = [
     "screen",
@@ -98,7 +120,7 @@ async function geometry(p, width, height, full) {
           a + " " + c,
         ).toBeTruthy();
       }
-  const controls = [
+  let controls = [
     "play",
     "reset",
     "full",
@@ -113,10 +135,36 @@ async function geometry(p, width, height, full) {
   if (width <= 850) controls.push("select", "start");
   if (await p.locator("#play").isEnabled())
     controls.push("states", "save", "load", "profiles");
+  if (width <= 850) {
+    const required = ["more", "full", "back", "fast", "start", "select"];
+    if (await p.locator("#play").isEnabled()) required.push("save", "load");
+    else {
+      expect(b.launch).toBeTruthy();
+      expect(b.launch.x).toBeGreaterThanOrEqual(b.canvas.x - 1);
+      expect(b.launch.right).toBeLessThanOrEqual(b.canvas.right + 1);
+    }
+    for (const id of required) expect(b[id], id).toBeTruthy();
+    if (width === 390 && b.states) {
+      expect(b.states.y).toBe(b.profiles.y);
+      expect(b.speed.y).toBe(b.fast.y);
+    }
+    for (const id of controls)
+      if (!b[id]) await expect(p.locator("#menu #" + id)).toHaveCount(1);
+    controls = [
+      ...new Set([
+        ...controls.filter((id) => b[id]),
+        ...required,
+        "directions",
+        "actions",
+        "screen",
+      ]),
+    ];
+  }
   for (const [i, id] of controls.entries()) {
     const r = b[id];
     expect(r, id).toBeTruthy();
-    expect(r.height, id).toBeGreaterThanOrEqual(30);
+    expect(r.height, id).toBeGreaterThanOrEqual(width <= 850 ? 44 : 30);
+    if (width <= 850) expect(r.width, id).toBeGreaterThanOrEqual(44);
     for (const other of controls.slice(0, i)) {
       const s = b[other];
       expect(
@@ -143,8 +191,7 @@ async function geometry(p, width, height, full) {
     } else {
       expect(b.directions.y).toBeGreaterThanOrEqual(b.canvas.bottom);
       if (!full) {
-        expect(b.library.y).toBeGreaterThanOrEqual(b.tools.bottom);
-        expect(b.directions.y).toBeGreaterThanOrEqual(b.library.bottom);
+        expect(b.library.y).toBeGreaterThanOrEqual(b.select.bottom);
       }
     }
   } else if (!full) {
@@ -162,7 +209,7 @@ async function geometry(p, width, height, full) {
       );
   const before = await layout();
   const message = await p.locator("#status").textContent();
-  const retryHidden = await p.locator("#retry").isHidden();
+  const retryHidden = await p.locator("#retry").evaluate((e) => e.hidden);
   await p.evaluate(() => {
     document.getElementById("status").textContent = "Save failed. ".repeat(35);
     document.getElementById("retry").hidden = false;
@@ -214,8 +261,8 @@ test("responsive player", async ({ page: p }) => {
       for (const full of [false, true]) {
         if (full) await p.click("#full");
         const label = id + "-" + width + "x" + height + (full ? "-full" : "");
-        await capture(p, label);
         await geometry(p, width, height, full);
+        await capture(p, label);
         if (full) await p.click("#full");
       }
     }
@@ -230,15 +277,17 @@ test("narrow landscape keeps the game name and both pickers clear of Select and 
     await p.setViewportSize({ width, height: 320 });
     await geometry(p, width, 320, false);
     await expect(p.locator("#name")).toHaveText("star.gb");
+    await p.locator("#name").scrollIntoViewIfNeeded();
     await panelFits(p, "#name");
     for (const [button, title] of [
       ["#open", "Change game"],
       ["#profiles", "Save data"],
     ]) {
-      await p.click(button);
+      await tool(p, button);
       await expect(p.locator("#heading")).toHaveText(title);
       await panelFits(p, "#picker");
       await p.click("#close");
+      await dismissMenu(p);
     }
   }
 });
@@ -291,7 +340,7 @@ test("input, pause, rewind branch and settings", async ({ page: p }) => {
   await p.click("#settings");
   await p.selectOption("#palette", "Grayscale");
   await p.selectOption("#model", "2");
-  await expect(p.locator("dialog")).toBeHidden();
+  await expect(p.locator("#picker")).toBeHidden();
   await p.reload();
   await expect(p.locator("#play")).toBeEnabled();
   await expect(p.locator("#scale")).toHaveValue("2");
@@ -492,7 +541,7 @@ test("library, cancel, invalid media and firmware, profiles, retained saves", as
   await p.click("#open");
   await expect(p.locator("#items .line")).toHaveCount(2);
   await p.locator("#items .line").first().locator("button").first().click();
-  await expect(p.locator("dialog")).toBeHidden();
+  await expect(p.locator("#picker")).toBeHidden();
   expect(await data(p)).toEqual(original);
   await p.click("#open");
   await p.getByText("Remove", { exact: true }).first().click();
@@ -620,7 +669,7 @@ test("manual states, overwrite, export, import, validation and separate resume",
   await p.click("#states");
   await expect(p.locator("#items img")).toHaveCount(2);
   await file(p, "Import state…", bytes, "ok.gbstate");
-  await expect(p.locator("dialog")).toBeHidden();
+  await expect(p.locator("#picker")).toBeHidden();
   await p.click("#states");
   await expect(p.locator("#items img")).toHaveCount(3);
   p.once("dialog", (d) => d.accept());
@@ -648,7 +697,7 @@ test("manual states, overwrite, export, import, validation and separate resume",
   expect((await data(p))[55]).toBe(68);
   await p.click("#settings");
   await p.selectOption("#model", "1");
-  await expect(p.locator("dialog")).toBeHidden();
+  await expect(p.locator("#picker")).toBeHidden();
   for (const id of [null, "color"]) {
     if (id) await open(p, id);
     await p.click("#states");
@@ -686,14 +735,18 @@ test("quota retry, recovery copy, and stale writer", async ({
     Element.prototype.requestFullscreen = undefined;
   });
   await p.click("#full");
+  await p.click("#more");
   await expect(p.locator("#retry")).toBeInViewport();
   await capture(p, "warning-full");
+  await dismissMenu(p);
   await p.click("#full");
   await p.setViewportSize({ width: 1280, height: 800 });
   expect(await picture(p)).toBe(before);
   await p.evaluate(() => (window.fail = false));
   await p.click("#retry");
   await expect(p.locator("#retry")).toBeHidden();
+  await expect(p.locator("canvas")).toHaveAttribute("width", "256");
+  await open(p);
   const other = await context.newPage();
   await ready(other);
   await expect(other.locator("#play")).toBeEnabled();
@@ -732,7 +785,7 @@ test("offline reload, import, save and resume stay within scope", async ({
       const keys = await caches.keys();
       return (await (await caches.open(keys[0])).keys()).length;
     }),
-  ).toBe(12);
+  ).toBe(13);
   await context.setOffline(true);
   await p.reload();
   await open(p);
@@ -1035,7 +1088,7 @@ test("firmware identity and compact fullscreen save controls", async ({
   await p.click("#settings");
   const boot = fs.readFileSync("../target/fixtures/boot-256.bin");
   await file(p, "Choose boot ROM…", boot, "boot.bin");
-  await expect(p.locator("dialog")).toBeHidden();
+  await expect(p.locator("#picker")).toBeHidden();
   await p.click("#settings");
   await expect(p.locator("#bootInfo")).toContainText(
     createHash("sha256").update(boot).digest("hex"),
@@ -1049,15 +1102,16 @@ test("firmware identity and compact fullscreen save controls", async ({
   });
   await p.click("#full");
   await geometry(p, 320, 568, true);
-  await p.click("#states");
+  await tool(p, "#states");
   await capture(p, "mobile-states");
   expect(
-    await p.locator("dialog").evaluate((d) => d.scrollWidth <= d.clientWidth),
+    await p.locator("#picker").evaluate((d) => d.scrollWidth <= d.clientWidth),
   ).toBeTruthy();
   await p.click("#close");
-  await p.click("#settings");
+  await tool(p, "#settings");
   await p.click("#clearBoot");
-  await expect(p.locator("dialog")).toBeHidden();
+  await expect(p.locator("#picker")).toBeHidden();
+  await dismissMenu(p);
   await p.click("#load");
   await expect(p.locator("#status")).toHaveText("State loaded");
 });
@@ -1512,7 +1566,13 @@ test("tabbing out of compact Help reveals the focused control and preserves paus
     await p.keyboard.press("Tab");
     await expect(guide).toBeHidden();
     await checkFocus("header a");
-    for (const target of ["canvas", "#profiles", "#open", "#play", "#reset"]) {
+    for (const target of [
+      "canvas",
+      "#open",
+      ...(await p
+        .locator("#saves button:enabled")
+        .evaluateAll((bs) => bs.map((b) => "#" + b.id))),
+    ]) {
       await p.keyboard.press("Tab");
       await checkFocus(target);
     }
@@ -1631,7 +1691,7 @@ test("long save history, selected profile, removal guard and dialog focus", asyn
     [568, 320],
   ]) {
     await p.setViewportSize({ width, height });
-    await p.click("#states");
+    await tool(p, "#states");
     await panelFits(p, "#picker");
     await expect(p.locator("#items img")).toHaveCount(9);
     await expect(p.locator("#items [aria-pressed=true]")).toHaveText(/\d/);
@@ -1640,23 +1700,26 @@ test("long save history, selected profile, removal guard and dialog focus", asyn
     await expect(p.locator("#items img").last()).toBeInViewport();
     await p.keyboard.press("Escape");
     await expect(p.locator("#states")).toBeFocused();
+    await dismissMenu(p);
   }
-  await p.click("#profiles");
+  await tool(p, "#profiles");
   await p.getByText("Duplicate current").click();
   await expect(p.locator("#profile")).toHaveText("Save 2");
+  await dismissMenu(p);
   for (const [width, height] of [
     [1280, 800],
     [320, 568],
     [568, 320],
   ]) {
     await p.setViewportSize({ width, height });
-    await p.click("#profiles");
+    await tool(p, "#profiles");
     await panelFits(p, "#picker");
     await expect(p.locator("#items [aria-pressed=true]")).toHaveText("Save 2");
     await expect(p.getByText("Remove", { exact: true })).toBeDisabled();
     await capture(p, "profiles-" + width);
     await p.click("#close");
     await expect(p.locator("#profiles")).toBeFocused();
+    await dismissMenu(p);
   }
 });
 
@@ -1769,10 +1832,11 @@ test("v1 library, native save, manual state and independent paused resume", asyn
   await p.setViewportSize({ width: 500, height: 320 });
   await geometry(p, 500, 320, false);
   await p.click("#full");
-  await p.click("#profiles");
+  await tool(p, "#profiles");
   await panelFits(p, "#picker");
   await p.keyboard.press("Escape");
-  await p.click("#states");
+  await dismissMenu(p);
+  await tool(p, "#states");
   await expect(p.locator("#items .chosen img")).toHaveAttribute("src", preview);
   await p.click("#close");
   await p.click("#full");
@@ -1799,6 +1863,7 @@ test("native fullscreen across sizes, dialogs, quota recovery, Escape and normal
     [568, 320],
   ]) {
     await p.setViewportSize({ width, height });
+    await settle(p);
     const before = await p.locator("canvas").boundingBox();
     await p.click("#full");
     await expect
@@ -1807,21 +1872,24 @@ test("native fullscreen across sizes, dialogs, quota recovery, Escape and normal
     await geometry(p, width, height, true);
     await expect(p.locator("#full")).toHaveAccessibleName("Exit fullscreen");
     for (const id of ["profiles", "states", "settings"]) {
-      await p.click("#" + id);
+      await tool(p, "#" + id);
       await panelFits(p, "#picker");
       await p.keyboard.press("Escape");
       await expect(p.locator("#" + id)).toBeFocused();
+      await dismissMenu(p);
       expect(await p.evaluate(() => !!document.fullscreenElement)).toBe(true);
     }
     await p.evaluate(() => (window.fail = true));
     await p.click("#save");
     await expect(p.locator("#notice")).toHaveAttribute("role", "status");
     await expect(p.locator("#status")).toContainText("Quota");
+    if (width <= 850) await p.click("#more");
     await expect(p.locator("#retry")).toBeInViewport({ ratio: 1 });
     await capture(p, "native-warning-" + width);
     await p.evaluate(() => (window.fail = false));
     await p.click("#retry");
     await expect(p.locator("#retry")).toBeHidden();
+    await dismissMenu(p);
     await p.keyboard.press("Escape");
     await expect
       .poll(() => p.evaluate(() => !!document.fullscreenElement))
@@ -1895,7 +1963,8 @@ test.describe("coarse pointer", () => {
     await p.setViewportSize({ width: 844, height: 390 });
     await p.evaluate(() => {
       const root = document.documentElement.style;
-      root.setProperty("--edge", "44px");
+      root.setProperty("--left", "44px");
+      root.setProperty("--right", "44px");
       root.setProperty("--bottom", "20px");
     });
     await geometry(p, 844, 390, false);
@@ -1904,7 +1973,7 @@ test.describe("coarse pointer", () => {
     expect(
       (await p.locator("#directions").boundingBox()).x,
     ).toBeGreaterThanOrEqual(44);
-    await p.click("#states");
+    await tool(p, "#states");
     await panelFits(p, "#picker");
     const chooser = p.waitForEvent("filechooser");
     await p.getByText("Import state…").click();
@@ -1983,10 +2052,11 @@ test("rejected native request falls back, releases holds and keeps long failures
     };
   });
   await p.click("#save");
-  await expect(p.locator("#retry")).toBeVisible();
+  await expect(p.locator("#more")).toHaveText("More!");
   for (const full of [false, true]) {
     if (full) await p.click("#full");
     await geometry(p, 568, 320, full);
+    await p.click("#more");
     const status = p.locator("#status");
     await expect(status).toContainText("Check backups.");
     // Exercise End from the top in each layout. Let the keyboard scroll
@@ -2003,9 +2073,11 @@ test("rejected native request falls back, releases holds and keeps long failures
         ),
       )
       .toBe(true);
+    if (!full) await dismissMenu(p);
   }
   await p.click("#retry");
   await expect(p.locator("#retry")).toBeHidden();
+  await dismissMenu(p);
   await expect(p.locator("#load")).toBeDisabled();
   await p.locator("canvas").focus();
   await p.keyboard.down("f");

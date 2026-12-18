@@ -1,5 +1,10 @@
 # Player layout and interaction checks
 
+For the current mobile player, see [Issue #9 measurements and checks](mobile.md).
+The desktop comparison and capture index below still apply. The original
+[Issue #5 report](https://github.com/takahirox/gb-rust/blob/763b95b14420636a03ae00b4fc472472db6f8a20/docs/parity.md)
+records the earlier mobile layout and test counts.
+
 [Issue #5](https://github.com/takahirox/gb-rust/issues/5) compares the
 [previous GB player](https://github.com/takahirox/gb-rust/tree/df56469070c236b173e50342363aa22580cbb0ff)
 with [nes-rust-neo at 00a34ecc](https://github.com/takahirox/nes-rust-neo/tree/00a34eccacb7331282f071336bd7913d5d383474).
@@ -54,27 +59,13 @@ some toolbar changes.
 
 ### GB choices
 
-- Fullscreen stays disabled until a game opens. This keeps the local file
-  picker in the normal page and avoids an empty fullscreen with no game
-  selector. Exit or Escape restores normal scale. Scale is hidden during
-  automatic fullscreen fit. The display filter, multiplier, mute, volume,
-  Settings, Save data and states remain accessible.
-- The primary toolbar wraps above adjustments in portrait and at the shortest
-  landscape widths. Compact selectors keep accessible labels. At 500×320 the
-  game button says Change, with the full accessible name Change game. Long
-  titles and profile names use ellipses in the summary and wrap in their
-  pickers. The small toolbar uses 32 px targets and gameplay buttons retain
-  at least 44 px. No page scrolling was needed at the tested sizes with
-  default insets. Longer histories, Help and status messages scroll internally.
-- [Settings](player-ui/settings.png) and [compact Settings](player-ui/settings-mobile.png)
-  keep hardware and firmware per game. Palette and border are global.
-  Profiles remain available on all GB games, including those without battery
-  RAM. The centered game picker uses a transparent dialog backdrop for
-  keyboard containment and outside dismissal. Help is a nonmodal popover.
-  Removal uses browser confirmation with different consequences for each type.
-- Retry writes the current session. Repeat the failed manual operation after
-  recovery. A separate automatic checkpoint never becomes the selected state.
-  See [formats and recovery](saves.md).
+Fullscreen requires a game. Desktop keeps its toolbar, while phones share
+the [same controls](mobile.md) between ordinary play and fullscreen.
+**More** opens a modal dialog. Help remains a nonmodal popover.
+[Settings](player-ui/settings.png) and [compact Settings](player-ui/settings-mobile.png)
+keep hardware and firmware per game. Palette and border are global.
+State and profile removal still require confirmation.
+See [formats and recovery](saves.md).
 
 ### Geometry captures
 
@@ -101,57 +92,4 @@ and touch fullscreen at [320×568](player-ui/touch-320.png) and [844×390](playe
 
 ## Acceptance evidence
 
-Local checks used macOS arm64, rustup stable (rustc 1.100.1), Node 26.12.1,
-npm 11.20.0 and Playwright 1.66.0 with Chromium headless shell. Both GB
-builds ran at `/gb-rust/`. Use the [README prerequisites](../README.md#build-and-play-locally)
-and run from the repository root.
-
-| Criterion | Expected | Observed locally |
-| --- | --- | --- |
-| AC1 | Native proportions, adjacent game and profile, no empty save actions | Desktop comparison above. The initial frame and ordinary loaded frame have identical bounds. Long names kept the same grid. |
-| AC2 | Direct controls, release behavior, hardware and preferences survive reload | All eight rates, 2× default and restore, rewind priority, gain, mute, Pixel, LCD, scale and bootless and synthetic 256-byte boot paths passed. Color-only media disabled incompatible models. |
-| AC3 | Disjoint touch layout through rotation | All nine sizes passed containment, aspect and stable bounds checks. Coarse pointer rotation exercised diagonal plus B/A, Select and Start. [Portrait](player-ui/touch-390.png) and [landscape](player-ui/touch-568.png) used emulated touch. |
-| AC4 | Both fullscreen paths, exit, storage feedback and scoped offline app | Native and fallback passed. Verified restoration of scale, dialogs, simulated safe edges, manifest standalone display and scope. Offline reload passed. [Update tests](../web/test/update.spec.js) passed interrupted install, waiting release and cache isolation scenarios. |
-| AC5 | Non-dimming selection, keyboard dismissal and preserved game on failure | Help, outside click, Escape, Close, cancel, validation and focus return passed. Same-name entries showed distinct digests. Forgetting and reopening kept progress and states. |
-| AC6 | Independent profiles, states and resume across upgrades | Passed duplication, new, import/export, overwrite, explicit load, guarded removal, RTC, quota and stale writer cases. Nine-entry history scrolled to the last image. See upgrade check below. |
-| AC7 | Accessible names, focus, held input release and readable warnings | Checked tab order, focus outline, pressed states, live status and keyboard scrolling. Long errors and Retry kept video and touch bounds stable. Text contrast against the page was 5.97 to 1 for secondary labels and 6.42 to 1 for warnings. |
-| AC8 | Locked builds, diagnostics, regression suite and hosted verification | Local commands below passed. Hosted verification is pending on a future PR head. Resume review when the verify job passes on that exact head. |
-| AC9 | Reproducible evidence and intentional differences | Updated README, checked capture links and replaced current screenshots. The PR author still needs to record the final head and hosted result before merge. |
-
-### Upgrade check
-
-A separate local run served the original distribution from `df56469`, opened
-Star Trail DMG, paused, saved a manual state, chose 2× scale and 3× speed and
-muted sound. With service workers blocked to isolate storage, the same page
-reloaded the new distribution at the same URL. The profile, selected target,
-native save, manual state and automatic checkpoint matched, including SHA-256
-of all three payloads. Playback resumed paused with the saved preferences.
-Load succeeded. The repeatable **v1 library** browser test seeds the same
-IndexedDB v1 record layout with distinct manual and automatic positions using
-the unchanged machine ABI. It verifies both positions and retained native bytes
-after resizing, fullscreen and closing dialogs.
-
-### Local verification
-
-```sh
-export PATH="$(rustup run stable rustc --print sysroot)/bin:$PATH"
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo build --locked -p gb-runner --release
-node scripts/check.mjs
-cargo build --locked -p gb-wasm --target wasm32-unknown-unknown --release
-npm --prefix web ci
-npm --prefix web run build
-web/node_modules/.bin/playwright install chromium --only-shell
-npm --prefix web test
-npm --prefix web run audit
-git diff --check
-```
-
-All exited successfully. 24 Rust tests, 22 diagnostic PASS lines (15 native
-replay paths, six board programs and the boot/invalid-input checks), 32
-browser tests including seven native/WASM video and stereo comparisons, 13
-distribution files and 12 shell hashes. No core, format or service worker
-changes. Physical device installation and live deployment remain unverified.
-Run the Issue’s publication checks after merge and closure.
+See the [current validation report](mobile.md) and the [archived Issue #5 evidence](https://github.com/takahirox/gb-rust/blob/763b95b14420636a03ae00b4fc472472db6f8a20/docs/parity.md#acceptance-evidence).

@@ -43,6 +43,10 @@
               aria-label="Game video"
             ></canvas>
             <span id="prompt">Open a game</span>
+            <button id="launch" aria-haspopup="dialog" disabled>
+              Open game
+            </button>
+            <span id="toast" role="status"></span>
           </div>
         </div>
         <div id="library">
@@ -162,29 +166,70 @@
             </div>
           </div>
         </div>
-        <div id="directions" aria-label="Directional pad" role="group">
-          <button data-key="4" aria-label="Up">▲</button
-          ><button data-key="2" aria-label="Left">◀</button
-          ><button data-key="1" aria-label="Right">▶</button
-          ><button data-key="8" aria-label="Down">▼</button>
+        <div id="left" class="side">
+          <div id="saves" class="rack"></div>
+          <div id="directions" aria-label="Directional pad" role="group">
+            <button data-key="4" aria-label="Up">▲</button>
+            <button data-key="2" aria-label="Left">◀</button>
+            <button data-key="1" aria-label="Right">▶</button>
+            <button data-key="8" aria-label="Down">▼</button>
+            <div id="stick" aria-hidden="true"><i></i></div>
+          </div>
+          <button class="system" id="select" data-key="64">Select</button>
         </div>
-        <div id="actions" role="group" aria-label="Action buttons">
-          <button data-key="32">B</button><button data-key="16">A</button>
+        <div id="right" class="side">
+          <div id="quick" class="rack">
+            <div>
+              <button id="more" aria-haspopup="dialog" aria-controls="menu">
+                More
+              </button>
+            </div>
+          </div>
+          <div id="actions" role="group" aria-label="Action buttons">
+            <button data-key="32">B</button><button data-key="16">A</button>
+          </div>
+          <button class="system" id="start" data-key="128">Start</button>
         </div>
-        <button class="system" id="select" data-key="64">Select</button
-        ><button class="system" id="start" data-key="128">Start</button>
         <div id="notice" role="status">
           <span id="status" tabindex="-1"></span
           ><button id="retry" hidden>Retry</button>
         </div>
       </section>
+      <div id="bounds" aria-hidden="true"></div>
+      <dialog id="menu" aria-labelledby="menuTitle">
+        <div class="line">
+          <h2 id="menuTitle">More</h2>
+          <button id="done" autofocus>Close</button>
+        </div>
+        <div id="options">
+          <div id="feedback"></div>
+          <div id="overflow"></div>
+          <label id="rateOption">Speed multiplier</label>
+          <label id="volumeOption">Volume</label>
+          <section id="controls">
+            <h3>Controls</h3>
+            <label
+              >Directional input
+              <select id="directional">
+                <option value="dpad">D-pad</option>
+                <option value="fixed">Fixed joystick</option>
+                <option value="floating">Floating joystick</option>
+              </select>
+            </label>
+          </section>
+          <button id="togglePads">Hide touch pads</button>
+          <div id="video"></div>
+          <div id="management"></div>
+        </div>
+      </dialog>
       <dialog id="picker" aria-labelledby="heading">
         <div class="line">
           <h2 id="heading"></h2>
           <button id="close" autofocus>Close</button>
         </div>
         <div id="items"></div>
-        <p role="alert" id="error"></p>
+        <p role="alert" id="error" tabindex="-1"></p>
+        <button id="tryOpen" hidden>Retry</button>
       </dialog>
       <template id="preferences">
         <h3>Game hardware</h3>
@@ -209,7 +254,10 @@
           ><input type="checkbox" id="border" checked /> Show SGB border</label
         >
         <h3>Local storage</h3>
-        <p>Persistence can reduce automatic eviction. Keep exported backups.</p>
+        <p>
+          Persistence applies to this origin, including sibling apps. We ask
+          once when you open or save a game. Keep exported backups.
+        </p>
         <button id="persist">Request persistent storage</button>
         <p role="status" id="storageInfo"></p>
       </template>
@@ -231,9 +279,12 @@
           <dd>Rewind / change speed</dd>
         </dl>
         <p>
-          Slide on the D-pad for diagonals. Directions also tilt MBC7 cartridges
-          without sensors. Use a standard gamepad’s stick or D-pad, right and
-          lower face buttons, Start and Back. SGB supports up to four pads.
+          Slide on the D-pad for diagonals. Choose a fixed or floating joystick
+          in Controls. Floating starts under your thumb. Use More to hide or
+          show the pads, find extra tools or retry a failed save. Scroll down to
+          change games. Directions also tilt MBC7 cartridges without sensors.
+          Use a standard gamepad’s stick or D-pad, right and lower face buttons,
+          Start and Back. SGB supports up to four pads.
         </p>
         <p>
           Hold RB for the selected speed or LB to rewind. Releasing rewind keeps

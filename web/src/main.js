@@ -1,4 +1,5 @@
 import { machine, Sound, History } from "./machine.js";
+import { layout } from "./layout.js";
 import { controls } from "./controls.js";
 import { Store, identify } from "./storage.js";
 
@@ -36,10 +37,72 @@ const canPlay = () =>
   !!active &&
   operation !== "foreground" &&
   !picker.open &&
+  !$("menu").open &&
   !guide.matches(":popover-open") &&
   !document.hidden &&
   away === null;
 const input = controls(canPlay);
+const updateLayout = layout($, release);
+const menu = $("menu");
+const prefKey = "gb-rust:" + new URL(".", location.href).pathname + ":";
+function preference(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(prefKey + key);
+    localStorage.setItem(prefKey + key, value);
+  } catch {
+    // Private browsing or a full store must not disable live controls.
+  }
+}
+function directions(style) {
+  input.clear();
+  const valid = ["fixed", "floating"].includes(style) ? style : "dpad";
+  $("directional").value = valid;
+  $("directions").dataset.input = valid;
+  $("directions").ariaLabel =
+    valid === "dpad"
+      ? "Directional pad"
+      : $("directional").selectedOptions[0].text;
+}
+directions(preference("directional"));
+$("directional").onchange = (e) => {
+  directions(e.target.value);
+  preference("directional", e.target.value);
+};
+function pads(hidden) {
+  $("player").classList.toggle("padsOff", hidden);
+  $("togglePads").textContent = hidden ? "Show touch pads" : "Hide touch pads";
+  updateLayout();
+}
+pads(preference("pads") === "hidden");
+$("togglePads").onclick = () => {
+  const hidden = !$("player").classList.contains("padsOff");
+  preference("pads", hidden ? "hidden" : "shown");
+  pads(hidden);
+  menu.close();
+};
+let requested = false,
+  storageStatus = "",
+  requestId = 0;
+async function persistence(manual = false) {
+  if (!manual && requested) return;
+  requested = true;
+  const id = ++requestId;
+  let message = "Storage persistence unavailable. Keep backups.";
+  try {
+    const storage = navigator.storage;
+    if (!manual && (await storage?.persisted?.()))
+      message = "Persistent storage granted. Keep backups.";
+    else if (storage?.persist)
+      message = (await storage.persist())
+        ? "Persistent storage granted. Keep backups."
+        : "Not granted. Export backups regularly.";
+  } catch {
+    /* A permission error never blocks emulation or a save. */
+  }
+  if (id !== requestId) return;
+  storageStatus = message;
+  if ($("storageInfo")) $("storageInfo").textContent = message;
+}
 // The RTC stays frozen until return, even if pagehide triggers another write.
 const sessionTime = () => away ?? now();
 const game = (meta = db.meta) => meta.games[active.hash];
@@ -55,22 +118,79 @@ const mode = (info) =>
   (settings.border && isSgb(info[0]) ? 1 : 0) |
   (settings.palette === "Green" ? 2 : 0);
 
+let toastTimer, pendingOpen;
 function say(text = "") {
-  $("status").textContent = failure || text;
-  $("status").scrollTop = 0;
-  $("status").tabIndex = failure || text ? 0 : -1;
-  $("status").title = failure || text;
-  $("retry").hidden = !failure;
-  $("notice").classList.toggle("warn", !!failure);
+  const warning = pendingOpen?.message || failure;
+  const message = warning || text;
+  const status = $("status");
+  if (status.textContent !== message) {
+    status.textContent = message;
+    status.scrollTop = 0;
+  }
+  status.tabIndex = message ? 0 : -1;
+  status.title = message;
+  $("retry").hidden = !warning;
+  $("tryOpen").hidden = !pendingOpen || picker.dataset.view !== "library";
+  $("retry").title = pendingOpen
+    ? "Retry opening " + pendingOpen.name
+    : "Retry current checkpoint";
+  $("notice").classList.toggle("warn", !!warning);
+  $("more").classList.toggle("warning", !!warning);
+  $("more").textContent = warning ? "More!" : "More";
+  if (message && !menu.open && !picker.open) {
+    clearTimeout(toastTimer);
+    $("toast").textContent = warning ? "Open More! to retry" : message;
+    toastTimer = setTimeout(() => ($("toast").textContent = ""), 2000);
+  }
 }
 function problem(e) {
   const msg = e.message || String(e);
   if (picker.open) {
-    $("error").textContent = failure || msg;
+    $("error").textContent =
+      pendingOpen && picker.dataset.view === "library"
+        ? pendingOpen.message
+        : msg;
     if ($("model") && active) $("model").value = game().model;
+    ($("tryOpen").hidden ? $("error") : $("tryOpen")).focus();
   }
   say(msg);
   $("notice").classList.add("warn");
+  if (!picker.open && menu.open && (failure || pendingOpen)) $("retry").focus();
+}
+function revealGame() {
+  if (
+    document.body.classList.contains("mobile") &&
+    !document.body.classList.contains("immersive")
+  )
+    window.scrollTo(0, 0);
+}
+// Keep the attempted selection separate from checkpoint recovery. No failed
+// read, stage or transaction replaces the live machine.
+async function openGame(fn, name) {
+  try {
+    await fn();
+    pendingOpen = null;
+    failure = "";
+    menu.close("game");
+    revealGame();
+    canvas.focus({ preventScroll: true });
+  } catch (e) {
+    pendingOpen = {
+      fn,
+      name,
+      session: active,
+      message: "Could not open " + name + ". " + e.message,
+    };
+    say();
+    if (!picker.open && !menu.open) {
+      revealGame();
+      (document.body.classList.contains("mobile")
+        ? $("more")
+        : $("retry")
+      ).focus({ preventScroll: true });
+    }
+    throw e;
+  }
 }
 function release() {
   input.clear();
@@ -125,8 +245,7 @@ async function write(meta, changes = []) {
   meta.settings = { ...settings };
   try {
     await db.write(meta, changes);
-    failure = "";
-    say();
+    if (!failure && !pendingOpen && !menu.open) say();
   } catch (e) {
     failure = "Save failed. " + e.message;
     say();
@@ -189,7 +308,8 @@ function sync() {
   for (const b of document.querySelectorAll("[data-key]")) b.disabled = !active;
   $("load").disabled = !target;
   $("play").textContent = playing ? "Pause" : "Play";
-  $("open").disabled = !db.meta || !core;
+  $("launch").hidden = !!active;
+  $("launch").disabled = $("open").disabled = !db.meta || !core;
   $("openVerb").textContent = active ? "Change" : "Open";
   for (const id of ["profiles", "states", "save", "load"])
     $(id).hidden = !active;
@@ -231,6 +351,7 @@ function sync() {
     canvas.width = width;
     canvas.height = height;
   }
+  updateLayout();
   if (active) paint();
 }
 function paint() {
@@ -297,8 +418,11 @@ async function start({
   else if (p.saved) core.native(await db.required(key(hash, g)), time);
   let message = models[info[0]] + (info[1] ? " · Color" : "") + " · " + name;
   if (rom[327] === 34)
-    message = "Tilt with the D-pad. No sensor permission needed.";
+    message = "Tilt with directions. No sensor permission needed.";
   if (resume) {
+    // A failed read is retryable. Only fall back to native progress when
+    // we could read the store and the checkpoint itself is unusable.
+    const checkpoint = await db.get("auto");
     const last = meta.last;
     try {
       if (
@@ -308,7 +432,6 @@ async function start({
         last.time > time
       )
         throw Error("Stale checkpoint");
-      const checkpoint = await db.get("auto");
       if (
         !checkpoint?.token ||
         !["hash", "profile", "time", "model", "token"].every(
@@ -335,6 +458,8 @@ async function start({
   }
   core.commit();
   active = session;
+  pendingOpen = null;
+  failure = "";
   playing = play;
   history.clear();
   dirty = false;
@@ -348,8 +473,11 @@ function dialog(title, view = "saves") {
   release();
   picker.dataset.view = view;
   $("heading").textContent = title;
-  $("error").textContent = failure;
+  $("error").textContent =
+    view === "library" && pendingOpen ? pendingOpen.message : failure;
+  $("tryOpen").hidden = !pendingOpen || view !== "library";
   picker.querySelector(".local")?.remove();
+  $("options").insertBefore($("controls"), $("togglePads"));
   $("items").replaceChildren();
   $("items").scrollTop = 0;
   if (!picker.open) picker.showModal();
@@ -405,11 +533,14 @@ function file(label, accept, fn, max = 524288) {
   input.onchange = () => {
     const f = input.files[0];
     input.value = "";
-    if (f)
-      run(async () => {
-        if (f.size > max) throw Error("File too large");
-        await fn(new Uint8Array(await f.arrayBuffer()), f.name);
-      });
+    if (!f) return;
+    const read = async () => {
+      if (f.size > max) throw Error("File too large");
+      await fn(new Uint8Array(await f.arrayBuffer()), f.name);
+    };
+    run(
+      picker.dataset.view === "library" ? () => openGame(read, f.name) : read,
+    );
   };
   const b = typeof label === "string" ? add("button", label) : label;
   b.onclick = () => input.click();
@@ -434,10 +565,15 @@ function library() {
     const entry = button(
       name,
       async () => {
-        const rom = await db.required("rom/" + hash);
-        if ((await identify(rom)) !== hash)
-          throw Error("Remembered file is corrupt");
-        await start({ rom, name });
+        void persistence();
+        await openGame(async () => {
+          if (!db.meta.library[hash])
+            throw Error("Game removed. Open a local copy.");
+          const rom = await db.required("rom/" + hash);
+          if ((await identify(rom)) !== hash)
+            throw Error("Remembered file is corrupt");
+          await start({ rom, name });
+        }, name);
       },
       row,
     );
@@ -471,28 +607,40 @@ function library() {
   const local = file(
     "Open local game…",
     ".gb,.gbc,.sgb",
-    (rom, name) => start({ rom, name, remember: true }),
+    (rom, name) => {
+      void persistence();
+      return start({ rom, name, remember: true });
+    },
     8388608,
   );
   local.className = "local";
   picker.append(local);
   local.focus({ preventScroll: true });
 }
-$("open").onclick = library;
+$("launch").onclick = $("open").onclick = library;
 $("play").onclick = () =>
   run(async () => {
     const next = !playing;
     await flush(next);
     playing = next;
-    canvas.focus({ preventScroll: true });
+    if (!menu.open) canvas.focus({ preventScroll: true });
   });
 $("reset").onclick = () => run(() => start({ reset: true }));
-$("retry").onclick = () =>
+$("tryOpen").onclick = $("retry").onclick = () => {
+  const attempt = pendingOpen;
   run(async () => {
+    if (attempt) {
+      if (pendingOpen !== attempt || attempt.session !== active)
+        throw Error("Game changed. Choose again.");
+      return openGame(attempt.fn, attempt.name);
+    }
     if (!db.meta) await init();
     else await flush();
+    failure = "";
     say("Storage ready. Repeat any failed action.");
+    (menu.open ? $("done") : canvas).focus({ preventScroll: true });
   });
+};
 function profiles() {
   dialog("Save data");
   for (const p of game().profiles) {
@@ -565,7 +713,7 @@ async function storeState(imported) {
   p.states.unshift({ id, label: new Date().toLocaleString(), image });
   p.target = id;
   await write(meta, [["state/" + id, imported || core.snapshot()]]);
-  picker.close();
+  if (imported) picker.close();
   say(imported ? "State imported" : "State saved");
 }
 function states() {
@@ -614,7 +762,10 @@ function states() {
   );
 }
 $("states").onclick = states;
-$("save").onclick = () => run(() => storeState());
+$("save").onclick = () => {
+  void persistence();
+  run(() => storeState(), true);
+};
 $("load").onclick = () =>
   run(async () => {
     const bytes = await db.required("state/" + profile(game()).target);
@@ -650,6 +801,7 @@ $("speed").onchange = (e) => change("speed", +e.target.value);
 $("settings").onclick = () => {
   dialog("Settings", "settings");
   $("items").append($("preferences").content.cloneNode(true));
+  $("items").prepend($("controls"));
   $("palette").value = settings.palette;
   $("palette").onchange = (e) => change("palette", e.target.value);
   $("border").checked = settings.border;
@@ -678,14 +830,11 @@ $("settings").onclick = () => {
     ? models[active.info[0]] +
       (active.boot ? " · Firmware SHA-256 " + active.bootId : " · Bootless")
     : "Open a game to select hardware.";
-  const storageInfo = $("storageInfo");
-  $("persist").onclick = () =>
-    run(async () => {
-      const granted = await navigator.storage?.persist?.();
-      storageInfo.textContent = granted
-        ? "Persistent storage granted. Keep backups."
-        : "Not granted. Export backups regularly.";
-    });
+  $("storageInfo").textContent = storageStatus;
+  $("persist").onclick = () => persistence(true);
+};
+picker.onclose = () => {
+  if (!picker.open) $("togglePads").before($("controls"));
 };
 function immersive(on) {
   if (on === document.body.classList.contains("immersive")) return;
@@ -693,12 +842,8 @@ function immersive(on) {
   const label = on ? "Exit fullscreen" : "Fullscreen";
   $("full").ariaLabel = $("full").title = label;
   $("full").querySelector("span").textContent = on ? "Exit" : label;
-  if (on) $("extras").append($("profiles"), $("settings"));
-  else {
-    $("open").before($("profiles"));
-    $("help").before($("settings"));
-  }
-  $("full").focus({ preventScroll: true });
+  updateLayout();
+  if (!menu.open && !picker.open) $("full").focus({ preventScroll: true });
   release();
 }
 $("full").onclick = async () => {
@@ -718,6 +863,7 @@ addEventListener("keydown", (e) => {
   if (
     e.key === "Escape" &&
     !picker.open &&
+    !menu.open &&
     document.body.classList.contains("immersive")
   ) {
     if (document.fullscreenElement) document.exitFullscreen();
@@ -796,8 +942,13 @@ async function init() {
   say();
   const entry = db.meta.last;
   if (entry && db.meta.library[entry.hash]) {
-    const rom = await db.required("rom/" + entry.hash);
-    await start({ rom, name: db.meta.library[entry.hash].name, resume: true });
+    const name = db.meta.library[entry.hash].name;
+    await openGame(async () => {
+      if (db.meta.last?.token !== entry.token)
+        throw Error("Session changed. Choose the game again.");
+      const rom = await db.required("rom/" + entry.hash);
+      await start({ rom, name, resume: true });
+    }, name);
   }
 }
 run(async () => {
