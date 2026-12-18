@@ -118,6 +118,9 @@ const mode = (info) =>
   (settings.palette === "Green" ? 2 : 0);
 
 const failures = new Map();
+// Library removals are retried by game, independently of session checkpoints.
+const removalFailures = new Map();
+const writeFailures = () => [...failures.values(), ...removalFailures.values()];
 let toastTimer, pendingOpen, pendingLoad;
 function say(text = "", current) {
   // An overwrite can retire the focused retry while More is still modal.
@@ -129,7 +132,7 @@ function say(text = "", current) {
   )
     (menu.open ? $("done") : canvas).focus({ preventScroll: true });
   // Announce the latest result first, keeping other recovery actions available.
-  const warnings = [...failures.values(), pendingLoad, pendingOpen].filter(
+  const warnings = [...writeFailures(), pendingLoad, pendingOpen].filter(
     Boolean,
   );
   const message = [
@@ -168,7 +171,7 @@ function say(text = "", current) {
   }
 }
 function problem(e) {
-  const current = [pendingOpen, pendingLoad, ...failures.values()].find(
+  const current = [pendingOpen, pendingLoad, ...writeFailures()].find(
     (w) => w?.error === e,
   );
   const msg = current?.message || e.message || String(e);
@@ -269,26 +272,27 @@ async function run(fn, background = false) {
     if (pending.length) run(...pending.shift());
   }
 }
-async function write(meta, changes = [], action = "Save", saveTarget) {
+async function write(meta, changes = [], action = "Save", target) {
   meta.settings = { ...settings };
   // A new slot has a null target until its first successful Save.
-  const manual = saveTarget !== undefined;
-  const failureKey = manual ? "state/" + saveTarget : action;
+  const manual = action === "Save" && target !== undefined;
+  const removal = action === "Remove";
+  const errors = removal ? removalFailures : failures;
+  const failureKey = manual ? "state/" + target : (target ?? action);
   try {
     await db.write(meta, changes);
   } catch (e) {
     // Load owns its entire staged transaction, including recovery.
     if (action !== "Load")
-      failures.set(failureKey, {
+      errors.set(failureKey, {
         error: e,
         message: action + " failed. " + e.message,
       });
     throw e;
   }
-  // Only a committed checkpoint or a repeat Save to the same slot recovers
-  // its respective failure. Keep unrelated warnings and retries available.
+  // Retire only the warning for the operation and target that committed.
   const recovered =
-    (manual && failures.delete(failureKey)) ||
+    ((manual || removal) && errors.delete(failureKey)) ||
     ((action === "Checkpoint" || action === "Load") &&
       failures.delete("Checkpoint"));
   // Only a committed change of target or slot contents invalidates Retry.
@@ -300,7 +304,11 @@ async function write(meta, changes = [], action = "Save", saveTarget) {
   if (
     recovered ||
     replaced ||
-    (!failures.size && !pendingOpen && !pendingLoad && !menu.open)
+    (!failures.size &&
+      !removalFailures.size &&
+      !pendingOpen &&
+      !pendingLoad &&
+      !menu.open)
   )
     say();
 }
@@ -529,7 +537,9 @@ function dialog(title, view = "saves") {
   $("error").textContent =
     view === "library" && pendingOpen
       ? pendingOpen.message
-      : [...failures.values()].map((f) => f.message).join(" ");
+      : writeFailures()
+          .map((f) => f.message)
+          .join(" ");
   $("tryOpen").hidden = !pendingOpen || view !== "library";
   picker.querySelector(".local")?.remove();
   $("options").insertBefore($("controls"), $("togglePads"));
@@ -657,7 +667,7 @@ function library() {
           m.last = null;
           changes.push(["auto", null]);
         }
-        await write(m, changes, "Remove");
+        await write(m, changes, "Remove", hash);
         if (pendingOpen?.hash === hash) {
           pendingOpen = null;
           say();
