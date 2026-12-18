@@ -601,6 +601,73 @@ test("a queued Save cannot overwrite the next profile's selected state", async (
   expect((await getFile(p, "Export")).equals(original)).toBe(true);
 });
 
+test("a delayed overwrite refreshes Save states and rejects a stale Remove", async ({
+  page: p,
+}) => {
+  await ready(p);
+  await open(p);
+  await p.clock.setFixedTime(new Date("2026-12-18T10:00:00Z"));
+  let previous = Buffer.alloc(0);
+  const prompts = [];
+  p.on("dialog", async (d) => {
+    prompts.push(d.message());
+    await d.dismiss();
+  });
+  const remove = p.getByText("Remove", { exact: true });
+  for (const action of ["create", "overwrite", "stale removal"]) {
+    // Keep the same displayed timestamp for the final two writes.
+    if (action === "overwrite")
+      await p.clock.setFixedTime(new Date("2026-12-18T10:01:00Z"));
+    await p.evaluate(async () => {
+      const { Store, identify } = await import("./storage.js");
+      const write = Store.prototype.write;
+      window.finishSave = null;
+      Store.prototype.write = async function (meta, changes) {
+        const state = changes.find(([key]) => key.startsWith("state/"));
+        if (state) {
+          Store.prototype.write = write;
+          const [profile] = meta.games[meta.last.hash].profiles;
+          const { label, image } = profile.states[0];
+          const hash = await identify(state[1]);
+          await new Promise((resolve) => {
+            window.finishSave = () => {
+              resolve();
+              return { label, image, hash };
+            };
+          });
+        }
+        return write.call(this, meta, changes);
+      };
+    });
+    await p.click("#save");
+    await p.waitForFunction(() => !!window.finishSave);
+    await p.click("#states");
+    const selected = p.locator("#items .chosen");
+    const before = await selected.textContent();
+    if (action === "create") expect(before).toBe("New state");
+    if (action === "overwrite") await remove.focus();
+    if (action === "stale removal") await remove.click();
+    const saved = await p.evaluate(() => window.finishSave());
+    if (action === "stale removal") {
+      expect(saved.label).toBe(before);
+      await expect(p.locator("#error")).toContainText("State changed");
+    } else expect(saved.label).not.toBe(before);
+    await expect(selected).toHaveText(saved.label);
+    if (action === "overwrite") await expect(remove).toBeFocused();
+    await expect(selected.locator("img")).toHaveAttribute("src", saved.image);
+    const bytes = await getFile(p, "Export");
+    expect(createHash("sha256").update(bytes).digest("hex")).toBe(saved.hash);
+    expect(bytes.equals(previous)).toBe(false);
+    previous = bytes;
+    expect(prompts).toEqual([]);
+    await remove.click();
+    expect(prompts.pop()).toBe(
+      "Delete the state saved " + saved.label + " from Save 1?",
+    );
+    await p.click("#close");
+  }
+});
+
 test("a queued selection cannot restore a deleted state target", async ({
   page: p,
 }) => {

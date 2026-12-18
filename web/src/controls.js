@@ -53,8 +53,11 @@ export function controls(enabled) {
   const pad = document.getElementById("directions");
   let stick;
   const contacts = new Map();
+  // Chromium can retarget a wide corner touch to a nearby arrow button.
+  // The whole pad owns the contact, including the gaps between arrows.
   const action = (e) =>
-    e.target.closest?.("#directions,button,select,input,canvas,a,label");
+    e.target.closest?.("#directions") ||
+    e.target.closest?.("button,select,input,canvas,a,label");
   function resetStick() {
     stick = null;
     pad.classList.remove("engaged");

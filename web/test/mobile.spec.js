@@ -77,6 +77,42 @@ test("eight digital sectors, both thresholds and bidirectional angular hysteresi
   }
 });
 
+test("wide D-pad contacts start diagonally in all four corners and slide to vertical", async ({
+  page: p,
+}) => {
+  const touch = await play(p);
+  const pad = await box(p, "#directions");
+  const pointOnPad = (x, y) => ({
+    id: 1,
+    x: pad.x + x,
+    y: pad.y + y,
+    radiusX: 14,
+    radiusY: 14,
+  });
+  const mask = () => p.evaluate(() => window.mask);
+  for (const [y, vertical] of [
+    [30, 4],
+    [pad.height - 30, 8],
+  ]) {
+    for (const [x, horizontal] of [
+      [45, 2],
+      [pad.width - 45, 1],
+    ]) {
+      await touch("touchStart", pointOnPad(x, y));
+      await expect.poll(mask).toBe(horizontal | vertical);
+      await touch("touchMove", pointOnPad(88, y));
+      await expect.poll(mask).toBe(vertical);
+      await touch("touchEnd");
+      await expect.poll(mask).toBe(0);
+    }
+  }
+  await touch("touchStart", pointOnPad(88, -2));
+  await touch("touchMove", pointOnPad(88, 30));
+  await frame(p);
+  expect(await mask()).toBe(0);
+  await touch("touchEnd");
+});
+
 for (const style of modes) {
   test(
     style +
