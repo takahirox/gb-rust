@@ -38,7 +38,7 @@ increased the ordinary picture from 58,772 to 168,991 square pixels.
 | 844×390 | 0 | [255.55×229.98 · 58,772](mobile/before/normal-844.png) | [353.33×317.98 · 112,353](mobile/before/native-844.png) [CSS](mobile/before/css-844.png) | [433.33×389.98 · 168,991](mobile/after/normal-844.png) | [433.33×389.98 · 168,991](mobile/after/native-844.png) [CSS](mobile/after/css-844.png) |
 | 812×375 | 0 | [238.88×214.98 · 51,354](mobile/before/normal-812.png) | [336.66×302.98 · 102,002](mobile/before/native-812.png) [CSS](mobile/before/css-812.png) | [416.66×374.98 · 156,240](mobile/after/normal-812.png) | [416.66×374.98 · 156,240](mobile/after/native-812.png) [CSS](mobile/after/css-812.png) |
 | 667×375 | 0 | [238.88×214.98 · 51,354](mobile/before/normal-667.png) | [296.66×266.98 · 79,203](mobile/before/native-667.png) [CSS](mobile/before/css-667.png) | [387×348.3 · 134,791](mobile/after/normal-667.png) | [387×348.3 · 134,791](mobile/after/native-667.png) [CSS](mobile/after/css-667.png) |
-| 640×360 | 0 | [182.22×163.98 · 29,881](mobile/before/normal-640.png) | [280×252 · 70,560](mobile/before/native-640.png) [CSS](mobile/before/css-640.png) | [360×324 · 116,640](mobile/after/normal-640.png) | [360×324 · 116,640](mobile/after/native-640.png) [CSS](mobile/after/css-640.png) |
+| 640×360 | 0 | [182.22×163.98 · 29,881](mobile/before/normal-640x360.png) | [280×252 · 70,560](mobile/before/native-640x360.png) [CSS](mobile/before/css-640x360.png) | [360×324 · 116,640](mobile/after/normal-640x360.png) | [360×324 · 116,640](mobile/after/native-640x360.png) [CSS](mobile/after/css-640x360.png) |
 | 568×320 | 0 | [137.77×123.98 · 17,081](mobile/before/normal-568.png) | [235.55×211.98 · 49,932](mobile/before/native-568.png) [CSS](mobile/before/css-568.png) | [288×259.19 · 74,646](mobile/after/normal-568.png) | [288×259.19 · 74,646](mobile/after/native-568.png) [CSS](mobile/after/css-568.png) |
 | 500×320 | 0 | [137.77×123.98 · 17,081](mobile/before/normal-500.png) | [216×194.39 · 41,988](mobile/before/native-500.png) [CSS](mobile/before/css-500.png) | [220×198 · 43,560](mobile/after/normal-500.png) | [220×198 · 43,560](mobile/after/native-500.png) [CSS](mobile/after/css-500.png) |
 | 640×300 | 16 8 16 12 | [133.33×119.98 · 15,997](mobile/before/normal-640.png) | [200×180 · 36,000](mobile/before/native-640.png) [CSS](mobile/before/css-640.png) | [311.11×279.98 · 87,106](mobile/after/normal-640.png) | [311.11×279.98 · 87,106](mobile/after/native-640.png) [CSS](mobile/after/css-640.png) |
@@ -186,9 +186,8 @@ layout module. The manifest, service worker policy, core and data formats
 are unchanged. The dependency audit reported zero vulnerabilities. Checked
 301 local links, captures and diff whitespace.
 
-**Review status.** Local evidence applies to the tree containing this
-report. Hosted verification is pending. Resume pre-merge review when the
-[Verify and publish player workflow](../.github/workflows/ci-pages.yml)
-passes its verify job on the exact reviewed PR head. Record the head and
-workflow link on the PR. Run the published HTTPS, update and offline checks
-from Issue #9 after the complete merge and Issue closure.
+**Hosted verification.** [PR #10](https://github.com/takahirox/gb-rust/pull/10)
+tracks the reviewed head and the result of the
+[Verify and publish player workflow](../.github/workflows/ci-pages.yml).
+The verify job must pass on that head before merge. Run the published HTTPS,
+update and offline checks from Issue #9 after merge and Issue closure.
