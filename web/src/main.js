@@ -738,51 +738,70 @@ async function storeState(imported) {
   }
   const image = preview(core.video(mode(active.info), !!imported));
   p.states = p.states.filter((s) => s.id !== id);
-  p.states.unshift({ id, label: new Date().toLocaleString(), image });
+  // An overwrite can keep both the slot ID and the displayed timestamp.
+  const state = { id, token: uid(), label: new Date().toLocaleString(), image };
+  p.states.unshift(state);
   p.target = id;
   await write(meta, [["state/" + id, imported || core.snapshot()]]);
   if (imported) picker.close();
+  else if (picker.open && picker.dataset.view === "states") {
+    // The picker may have opened during this background write. Leave the
+    // other rows, scroll position and file chooser intact.
+    const old = $("state-" + id);
+    const row = stateRow(p, state);
+    if (old) {
+      const focused = [...old.children].indexOf(document.activeElement);
+      old.replaceWith(row);
+      row.children[focused]?.focus({ preventScroll: true });
+    } else {
+      choice($("newState"), false);
+      $("newState").after(row);
+    }
+  }
   say(imported ? "State imported" : "State saved");
 }
-function states() {
-  dialog("Save states");
-  const p = profile(game());
-  choice(
-    button("New state", () => setTarget(null)),
-    !p.target,
+function stateRow(p, s) {
+  const row = line();
+  row.id = "state-" + s.id;
+  const b = button(s.label, () => setTarget(s.id), row);
+  choice(b, s.id === p.target);
+  const img = new Image();
+  img.src = s.image;
+  img.alt = "";
+  b.prepend(img);
+  button(
+    "Export",
+    async () => download(await db.required("state/" + s.id), ".gbstate"),
+    row,
   );
-  for (const s of p.states) {
-    const row = line();
-    const b = button(s.label, () => setTarget(s.id), row);
-    choice(b, s.id === p.target);
-    const img = new Image();
-    img.src = s.image;
-    img.alt = "";
-    b.prepend(img);
-    button(
-      "Export",
-      async () => download(await db.required("state/" + s.id), ".gbstate"),
-      row,
-    );
-    button(
-      "Remove",
-      async () => {
-        if (
-          !confirm(
-            "Delete the state saved " + s.label + " from " + p.name + "?",
-          )
-        )
-          return;
-        const m = structuredClone(db.meta),
-          q = profile(game(m));
-        q.states = q.states.filter((item) => item.id !== s.id);
-        if (q.target === s.id) q.target = null;
-        await write(m, [["state/" + s.id, null]]);
-        states();
-      },
-      row,
-    );
-  }
+  button(
+    "Remove",
+    async () => {
+      const current = profile(game()).states.find((item) => item.id === s.id);
+      if (!current || current.token !== s.token)
+        throw Error("State changed. Check selection and retry.");
+      if (
+        !confirm("Delete the state saved " + s.label + " from " + p.name + "?")
+      )
+        return;
+      const m = structuredClone(db.meta),
+        q = profile(game(m));
+      q.states = q.states.filter((item) => item.id !== s.id);
+      if (q.target === s.id) q.target = null;
+      await write(m, [["state/" + s.id, null]]);
+      states();
+    },
+    row,
+  );
+  return row;
+}
+function states() {
+  dialog("Save states", "states");
+  const p = profile(game());
+  const create = button("New state", () => setTarget(null));
+  create.id = "newState";
+  choice(create, !p.target);
+  for (const s of p.states) stateRow(p, s);
   file("Import state…", ".gbstate", storeState);
   add(
     "p",
