@@ -19,7 +19,7 @@ let core,
   playing = false,
   operation = null,
   away = null,
-  failure = "",
+  failure = null,
   settings = {
     volume: 100,
     muted: false,
@@ -119,11 +119,18 @@ const mode = (info) =>
   (settings.palette === "Green" ? 2 : 0);
 
 let toastTimer, pendingOpen, pendingLoad;
-function say(text = "") {
-  const warning = [failure, pendingLoad?.message, pendingOpen?.message]
+function say(text = "", current) {
+  // An overwrite can retire the focused retry while More is still modal.
+  if (!pendingLoad && document.activeElement === $("retryLoad"))
+    (menu.open ? $("done") : canvas).focus({ preventScroll: true });
+  // Announce the latest result first, keeping other recovery actions available.
+  const warnings = [failure, pendingLoad, pendingOpen].filter(Boolean);
+  const message = [
+    text,
+    ...warnings.filter((w) => w !== current).map((w) => w.message),
+  ]
     .filter(Boolean)
     .join(" ");
-  const message = warning || text;
   const status = $("status");
   if (status.textContent !== message) {
     status.textContent = message;
@@ -143,33 +150,40 @@ function say(text = "") {
   $("retry").title = pendingOpen
     ? "Retry opening " + pendingOpen.name
     : "Retry current checkpoint";
-  $("notice").classList.toggle("warn", !!warning);
-  $("more").classList.toggle("warning", !!warning);
-  $("more").textContent = warning ? "More!" : "More";
-  if (message && !menu.open && !picker.open) {
+  $("notice").classList.toggle("warn", !!warnings.length);
+  $("more").classList.toggle("warning", !!warnings.length);
+  $("more").textContent = warnings.length ? "More!" : "More";
+  if (menu.open || picker.open) $("toast").textContent = "";
+  else if (text) {
     clearTimeout(toastTimer);
-    $("toast").textContent = warning ? "Open More! to retry" : message;
+    $("toast").textContent = current ? "Open More! to retry" : text;
     toastTimer = setTimeout(() => ($("toast").textContent = ""), 2000);
   }
 }
 function problem(e) {
-  const msg = e.message || String(e);
-  if (picker.open) {
-    $("error").textContent =
-      pendingOpen && picker.dataset.view === "library"
-        ? pendingOpen.message
-        : msg;
-    if ($("model") && active) $("model").value = game().model;
-    ($("tryOpen").hidden ? $("error") : $("tryOpen")).focus();
-  }
-  say(msg);
+  const current = [pendingOpen, pendingLoad, failure].find(
+    (w) => w?.error === e,
+  );
+  const msg = current?.message || e.message || String(e);
+  say(msg, current);
   $("notice").classList.add("warn");
-  if (
-    !picker.open &&
-    menu.open &&
-    !$("notice").contains(document.activeElement)
-  )
-    $("notice").querySelector("button:not([hidden])")?.focus();
+  const opening = pendingOpen && current === pendingOpen;
+  if (picker.open) {
+    $("error").textContent = msg;
+    $("error").scrollTop = 0;
+    if ($("model") && active) $("model").value = game().model;
+    (opening && !$("tryOpen").hidden ? $("tryOpen") : $("error")).focus();
+  } else if (menu.open) {
+    if (opening) $("retry").focus();
+    else if (pendingLoad && current === pendingLoad) $("retryLoad").focus();
+    else if (failure && current === failure)
+      (pendingOpen ? $("retryCheckpoint") : $("retry")).focus();
+  } else if (opening) {
+    revealGame();
+    (document.body.classList.contains("mobile") ? $("more") : $("retry")).focus(
+      { preventScroll: true },
+    );
+  }
 }
 function revealGame() {
   if (
@@ -180,11 +194,11 @@ function revealGame() {
 }
 // Keep the attempted selection separate from checkpoint recovery. No failed
 // read, stage or transaction replaces the live machine.
-async function openGame(fn, name) {
+async function openGame(fn, name, hash) {
   try {
     await fn();
     pendingOpen = null;
-    failure = "";
+    failure = null;
     menu.close("game");
     revealGame();
     canvas.focus({ preventScroll: true });
@@ -192,17 +206,11 @@ async function openGame(fn, name) {
     pendingOpen = {
       fn,
       name,
+      hash,
       session: active,
+      error: e,
       message: "Could not open " + name + ". " + e.message,
     };
-    say();
-    if (!picker.open && !menu.open) {
-      revealGame();
-      (document.body.classList.contains("mobile")
-        ? $("more")
-        : $("retry")
-      ).focus({ preventScroll: true });
-    }
     throw e;
   }
 }
@@ -255,13 +263,12 @@ async function run(fn, background = false) {
     if (pending.length) run(...pending.shift());
   }
 }
-async function write(meta, changes = []) {
+async function write(meta, changes = [], action = "Save") {
   meta.settings = { ...settings };
   try {
     await db.write(meta, changes);
   } catch (e) {
-    failure = "Save failed. " + e.message;
-    say();
+    failure = { error: e, message: action + " failed. " + e.message };
     throw e;
   }
   // Only a committed change of target or slot contents invalidates Retry.
@@ -482,7 +489,7 @@ async function start({
   active = session;
   pendingOpen = null;
   pendingLoad = null;
-  failure = "";
+  failure = null;
   playing = play;
   history.clear();
   dirty = false;
@@ -497,7 +504,9 @@ function dialog(title, view = "saves") {
   picker.dataset.view = view;
   $("heading").textContent = title;
   $("error").textContent =
-    view === "library" && pendingOpen ? pendingOpen.message : failure;
+    view === "library" && pendingOpen
+      ? pendingOpen.message
+      : failure?.message || "";
   $("tryOpen").hidden = !pendingOpen || view !== "library";
   picker.querySelector(".local")?.remove();
   $("options").insertBefore($("controls"), $("togglePads"));
@@ -589,14 +598,18 @@ function library() {
       name,
       async () => {
         void persistence();
-        await openGame(async () => {
-          if (!db.meta.library[hash])
-            throw Error("Game removed. Open a local copy.");
-          const rom = await db.required("rom/" + hash);
-          if ((await identify(rom)) !== hash)
-            throw Error("Remembered file is corrupt");
-          await start({ rom, name });
-        }, name);
+        await openGame(
+          async () => {
+            if (!db.meta.library[hash])
+              throw Error("Game removed. Open a local copy.");
+            const rom = await db.required("rom/" + hash);
+            if ((await identify(rom)) !== hash)
+              throw Error("Remembered file is corrupt");
+            await start({ rom, name });
+          },
+          name,
+          hash,
+        );
       },
       row,
     );
@@ -621,7 +634,11 @@ function library() {
           m.last = null;
           changes.push(["auto", null]);
         }
-        await write(m, changes);
+        await write(m, changes, "Remove");
+        if (pendingOpen?.hash === hash) {
+          pendingOpen = null;
+          say();
+        }
         library();
       },
       row,
@@ -654,14 +671,14 @@ function retryOpen() {
   run(() => {
     if (!attempt || pendingOpen !== attempt || attempt.session !== active)
       throw Error("Game changed. Choose again.");
-    return openGame(attempt.fn, attempt.name);
+    return openGame(attempt.fn, attempt.name, attempt.hash);
   });
 }
 function retryCheckpoint() {
   run(async () => {
     if (!db.meta) await init();
     else await flush();
-    failure = "";
+    failure = null;
     say("Storage ready. Repeat any failed action.");
     (menu.open ? $("done") : canvas).focus({ preventScroll: true });
   });
@@ -820,7 +837,7 @@ async function loadState() {
     core.stage(active.rom, game().model, active.boot);
     core.restore(bytes, true);
   } catch (e) {
-    pendingLoad = { target, message: "Load failed. " + e.message };
+    pendingLoad = { target, error: e, message: "Load failed. " + e.message };
     throw e;
   }
   const meta = structuredClone(db.meta),
@@ -835,11 +852,10 @@ async function loadState() {
 $("load").onclick = () => run(loadState);
 $("retryLoad").onclick = () => {
   const attempt = pendingLoad;
-  run(async () => {
+  run(() => {
     if (!attempt || attempt !== pendingLoad)
       throw Error("State changed. Check selection and retry.");
-    await loadState();
-    (menu.open ? $("done") : canvas).focus({ preventScroll: true });
+    return loadState();
   });
 };
 function change(k, v) {
@@ -1001,17 +1017,21 @@ async function init() {
   core ??= await machine();
   await db.open();
   Object.assign(settings, db.meta.settings);
-  failure = "";
+  failure = null;
   say();
   const entry = db.meta.last;
   if (entry && db.meta.library[entry.hash]) {
     const name = db.meta.library[entry.hash].name;
-    await openGame(async () => {
-      if (db.meta.last?.token !== entry.token)
-        throw Error("Session changed. Choose the game again.");
-      const rom = await db.required("rom/" + entry.hash);
-      await start({ rom, name, resume: true });
-    }, name);
+    await openGame(
+      async () => {
+        if (db.meta.last?.token !== entry.token)
+          throw Error("Session changed. Choose the game again.");
+        const rom = await db.required("rom/" + entry.hash);
+        await start({ rom, name, resume: true });
+      },
+      name,
+      entry.hash,
+    );
   }
 }
 run(async () => {
@@ -1019,8 +1039,10 @@ run(async () => {
     await init();
   } catch (e) {
     if (!db.meta) {
-      failure = "Player or storage unavailable. " + e.message;
-      say();
+      failure = {
+        error: e,
+        message: "Player or storage unavailable. " + e.message,
+      };
     }
     throw e;
   }

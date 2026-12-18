@@ -665,9 +665,7 @@ async function checkpoint(p) {
   });
 }
 
-test("a failed game selection and a later save have independent recovery", async ({
-  page: p,
-}) => {
+async function failSelection(p) {
   await play(p);
   await p.tap("#open");
   await p.locator("#items input").setInputFiles({
@@ -677,6 +675,159 @@ test("a failed game selection and a later save have independent recovery", async
   });
   await expect(p.locator("#error")).toContainText("truncated.gb");
   await p.tap("#close");
+}
+
+test("a pending open warning leaves Save, Load and library errors visible", async ({
+  page: p,
+}) => {
+  await failSelection(p);
+  for (const [action, message] of [
+    ["save", "State saved"],
+    ["load", "State loaded"],
+  ]) {
+    await p.tap("#" + action);
+    await expect(p.locator("#toast")).toHaveText(message);
+    await expect(p.locator("#status")).toContainText(message);
+    await expect(p.locator("#status")).toContainText("truncated.gb");
+    await expect(p.locator("#more")).toHaveText("More!");
+  }
+  await p.tap("#open");
+  await abortRemoval(p);
+  await expect(p.locator("#error")).toHaveText(
+    "Remove failed. Storage write aborted",
+  );
+  await expect(p.locator("#error")).toBeFocused();
+  await expect(p.locator("#error")).toBeInViewport();
+  await expect(p.locator("#tryOpen")).toHaveAccessibleName(/Retry open/);
+  await p.tap("#close");
+  await p.tap("#more");
+  await expect(p.locator("#status")).toContainText("truncated.gb");
+  await expect(p.locator("#status")).toContainText("Storage write aborted");
+});
+
+async function abortRemoval(p) {
+  await p.evaluate(() => {
+    const remove = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (key) {
+      if (key.startsWith("rom/")) {
+        IDBObjectStore.prototype.delete = remove;
+        const request = remove.call(this, key);
+        request.onsuccess = () => this.transaction.abort();
+        return request;
+      }
+      return remove.call(this, key);
+    };
+  });
+  p.once("dialog", (d) => d.accept());
+  await p.getByText("Remove", { exact: true }).tap();
+  await expect(p.locator("#status")).toContainText("Storage write aborted");
+}
+
+test("only committing removal of the failed ROM retires its open retry", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  const { hash } = await checkpoint(p);
+  await p.tap("#open");
+  await p.locator("#items input").setInputFiles({
+    name: "dmg.gb",
+    mimeType: "application/octet-stream",
+    buffer: fs.readFileSync("../target/fixtures/color.gb"),
+  });
+  await expect(p.locator("#picker")).toBeHidden();
+  const progress = () =>
+    p.evaluate(async (hash) => {
+      const { Store, identify } = await import("./storage.js");
+      const db = new Store();
+      await db.open();
+      const [profile] = db.meta.games[hash].profiles;
+      const native = await db.required("native/" + hash + "/" + profile.id);
+      const state = await db.required("state/" + profile.target);
+      db.db.close();
+      return [await identify(native), await identify(state)];
+    }, hash);
+  const saved = await progress();
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await failLoad(p);
+  await p.tap("#open");
+  await p.evaluate((hash) => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (key) {
+      if (key === "rom/" + hash) throw Error("ROM read failed");
+      return get.call(this, key);
+    };
+  }, hash);
+  const row = p.locator("#items .line").filter({ hasText: hash.slice(0, 8) });
+  await row.locator("button").first().tap();
+  await expect(p.locator("#error")).toContainText("ROM read failed");
+  p.once("dialog", (d) => d.accept());
+  await p.getByText("Remove", { exact: true }).last().tap();
+  await expect(p.locator("#items .line")).toHaveCount(1);
+  await expect(row).toBeVisible();
+  await expect(p.locator("#tryOpen")).toBeVisible();
+  await abortRemoval(p);
+  await expect(row).toBeVisible();
+  await p.tap("#tryOpen");
+  await expect(p.locator("#tryOpen")).toBeFocused();
+  await expect(p.locator("#error")).toContainText("ROM read failed");
+  p.once("dialog", (d) => d.accept());
+  await row.getByText("Remove").tap();
+  await expect(row).toHaveCount(0);
+  await expect(p.locator("#tryOpen")).toBeHidden();
+  await expect(p.locator("#error")).not.toContainText("ROM read failed");
+  await p.tap("#close");
+  await p.tap("#more");
+  await expect(p.locator("#status")).not.toContainText("ROM read failed");
+  await expect(p.locator("#status")).toContainText("Storage write aborted");
+  await expect(p.locator("#retry")).toHaveText("Retry checkpoint");
+  await expect(p.locator("#status")).toContainText(
+    "temporary state read error",
+  );
+  await expect(p.locator("#retryLoad")).toBeVisible();
+  expect(await progress()).toEqual(saved);
+});
+
+async function failReadOnReload(p, record) {
+  await p.addInitScript((prefix) => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (key) {
+      if (key.startsWith(prefix)) {
+        IDBObjectStore.prototype.get = get;
+        throw Error("temporary read failure");
+      }
+      return get.call(this, key);
+    };
+  }, record);
+  await p.reload();
+  await expect(p.locator("#more")).toHaveText("More!");
+}
+
+test("removing a game after failed resume clears the last warning", async ({
+  page: p,
+}) => {
+  await play(p);
+  await failReadOnReload(p, "rom/");
+  await p.tap("#launch");
+  await expect(p.locator("#tryOpen")).toBeVisible();
+  p.once("dialog", (d) => d.accept());
+  await p.getByText("Remove", { exact: true }).tap();
+  await expect(p.locator("#tryOpen")).toBeHidden();
+  await expect(p.locator("#error")).toBeEmpty();
+  await p.tap("#close");
+  await expect(p.locator("#more")).toHaveText("More");
+  expect(await p.locator("#toast").textContent()).toBe("");
+  await p.tap("#more");
+  await expect(p.locator("#retry")).toBeHidden();
+  await expect(p.locator("#status")).toBeEmpty();
+});
+
+test("a failed game selection and a later save have independent recovery", async ({
+  page: p,
+}) => {
+  await failSelection(p);
   await p.evaluate(() => {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (data, key) {
@@ -777,12 +928,30 @@ test("queued Load retry cannot restore a replacement in the same slot", async ({
   await resize(p, 480, 232);
   await p.tap("#more");
   const before = await checkpoint(p);
-  await p.evaluate(() => {
-    document.querySelector("#menu #save").click();
-    document.querySelector("#retryLoad").click();
+  await p.evaluate(async () => {
+    const { Store } = await import("./storage.js");
+    const write = Store.prototype.write;
+    Store.prototype.write = async function (meta, changes) {
+      if (changes.some(([key]) => key.startsWith("state/"))) {
+        Store.prototype.write = write;
+        await new Promise((resolve) => (window.finishSave = resolve));
+      }
+      return write.call(this, meta, changes);
+    };
   });
+  await p.tap("#menu #save");
+  await p.waitForFunction(() => !!window.finishSave);
+  await p.tap("#retryLoad");
+  await expect(p.locator("#retryLoad")).toBeFocused();
+  await p.evaluate(() => window.finishSave());
   await expect(p.locator("#status")).toContainText("Check selection and retry");
   await expect(p.locator("#retryLoad")).toBeHidden();
+  await expect(p.locator("#done")).toBeFocused();
+  await expect(p.locator("#done")).toBeInViewport();
+  await p.keyboard.press("Tab");
+  await expect(p.locator("#status")).toBeFocused();
+  await p.keyboard.press("Shift+Tab");
+  await expect(p.locator("#done")).toBeFocused();
   await expect(p.locator("#more")).toHaveText("More");
   expect(await checkpoint(p)).toEqual(before);
 });
@@ -794,18 +963,7 @@ for (const record of ["rom/", "native/", "auto"])
     await play(p);
     await p.tap("#save");
     await expect(p.locator("#load")).toBeEnabled();
-    await p.addInitScript((prefix) => {
-      const get = IDBObjectStore.prototype.get;
-      IDBObjectStore.prototype.get = function (key) {
-        if (key.startsWith(prefix)) {
-          IDBObjectStore.prototype.get = get;
-          throw Error("temporary read failure");
-        }
-        return get.call(this, key);
-      };
-    }, record);
-    await p.reload();
-    await expect(p.locator("#more")).toHaveText("More!");
+    await failReadOnReload(p, record);
     await p.tap("#more");
     await expect(p.locator("#status")).toContainText("temporary read failure");
     await p.tap("#retry");
