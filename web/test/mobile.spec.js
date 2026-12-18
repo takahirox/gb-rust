@@ -1056,7 +1056,8 @@ test("a failed game selection and a later save have independent recovery", async
   await expect(status).toContainText("manual state quota");
   const before = await checkpoint(p);
   await p.getByRole("button", { name: "Retry checkpoint" }).click();
-  await expect(status).not.toContainText("manual state quota");
+  await expect(status).toContainText("Checkpoint saved");
+  await expect(status).toContainText("manual state quota");
   await expect(status).toContainText("truncated.gb");
   await expect(p.locator("#load")).toBeDisabled();
   const recovered = await checkpoint(p);
@@ -1067,6 +1068,11 @@ test("a failed game selection and a later save have independent recovery", async
     .poll(async () => (await checkpoint(p)).token, { timeout: 8000 })
     .not.toBe(recovered.token);
   await expect(p.locator("#more")).toHaveText("More!");
+  await expect(status).toContainText("manual state quota");
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await expect(status).not.toContainText("manual state quota");
+  await expect(status).toContainText("truncated.gb");
   await p.tap("#more");
   await p.getByRole("button", { name: "Retry open" }).click();
   await expect(status).toContainText("truncated.gb");
@@ -1334,6 +1340,42 @@ async function delaySave(p, selector = "#save") {
   await p.tap(selector);
   await p.waitForFunction(() => !!window.finishSave);
 }
+
+test("a queued checkpoint retry preserves a Save failure raised after the tap", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  const original = await selectedSnapshot(p);
+  await abortNextWrite(p, "auto");
+  await p.tap("#play");
+  const status = p.locator("#status");
+  await expect(status).toContainText("Checkpoint failed");
+  const before = await checkpoint(p);
+
+  await delaySave(p);
+  await p.tap("#more");
+  await p.getByRole("button", { name: "Retry checkpoint" }).tap();
+  await expect(status).not.toContainText("Save failed");
+  await abortNextWrite(p, "state/");
+  await p.evaluate(() => window.finishSave());
+  await expect(p.locator("#done")).toBeFocused();
+  expect((await checkpoint(p)).token).not.toBe(before.token);
+  expect(await selectedSnapshot(p)).toBe(original);
+  await expect(status).not.toContainText("Checkpoint failed");
+  await expect(status).toContainText("Save failed. Storage write aborted");
+  await p.tap("#done");
+  await expect(p.locator("#more")).toHaveText("More!");
+  await p.tap("#more");
+  await expect(status).toContainText("Save failed. Storage write aborted");
+  await p.tap("#done");
+
+  await p.tap("#save");
+  await expect(status).toHaveText("State saved");
+  expect(await selectedSnapshot(p)).not.toBe(original);
+  await expect(p.locator("#more")).toHaveText("More");
+});
 
 for (const action of ["Load", "Export"])
   test(`queued ${action} rejects an overwrite with the same timestamp`, async ({
