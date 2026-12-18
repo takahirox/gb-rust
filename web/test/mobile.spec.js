@@ -160,6 +160,50 @@ for (const toolFirst of [true, false]) {
   });
 }
 
+for (const loss of ["early release", "lostpointercapture"])
+  test(`multitouch tools ignore ${loss} while A stays held`, async ({
+    page: p,
+  }) => {
+    const touch = await play(p);
+    await p.tap("#save");
+    await expect(p.locator("#load")).toBeEnabled();
+    const original = await selectedSnapshot(p);
+    await p.evaluate(() => {
+      window.activations = [];
+      for (const id of ["save", "load", "more", "full"]) {
+        const button = document.getElementById(id);
+        button.addEventListener("pointerdown", (e) => {
+          window.toolPointer = e.pointerId;
+        });
+        button.addEventListener("click", () => window.activations.push(id));
+      }
+    });
+    const a = await point(p, '[data-key="16"]', 1);
+    await touch("touchStart", a);
+    await expect.poll(() => p.evaluate(() => window.mask)).toBe(16);
+    for (const id of ["save", "load", "more", "full"]) {
+      const tool = await point(p, "#" + id, 2);
+      await touch("touchStart", a, tool);
+      await p.locator("#" + id).evaluate((button, loss) => {
+        const pointerId = window.toolPointer;
+        if (!button.hasPointerCapture(pointerId))
+          throw Error("Tool did not capture the touch");
+        if (loss === "early release") button.releasePointerCapture(pointerId);
+        else
+          button.dispatchEvent(
+            new PointerEvent(loss, { pointerId, pointerType: "touch" }),
+          );
+      }, loss);
+      await touch("touchEnd", tool);
+      await frame(p);
+      expect(await p.evaluate(() => window.activations)).toEqual([]);
+      expect(await p.evaluate(() => window.mask)).toBe(16);
+    }
+    await touch("touchEnd");
+    await expect.poll(() => p.evaluate(() => window.mask)).toBe(0);
+    expect(await selectedSnapshot(p)).toBe(original);
+  });
+
 test("multitouch Save rejects canceled, out-of-bounds and stale releases", async ({
   page: p,
 }) => {
@@ -1124,6 +1168,62 @@ test("autosaves and a Save to another slot leave an aborted Save unresolved", as
   await expect(p.locator("#more")).toHaveText("More!");
 });
 
+test("retrying New state clears the failed selection and its retry", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await p.tap("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await p.tap("#states");
+  await abortNextWrite(p, "meta");
+  await p.tap("#newState");
+  await expect(p.locator("#error")).toContainText("Storage write aborted");
+  await expect(p.locator("#more")).toHaveText("More!");
+  await expect(p.locator("#load")).toBeEnabled();
+  await p.tap("#newState");
+  await expect(p.locator("#load")).toBeDisabled();
+  await expect(p.locator("#more")).toHaveText("More");
+  await p.tap("#more");
+  await expect(p.locator("#status")).not.toContainText("Storage write aborted");
+  await expect(p.locator("#retry")).toBeHidden();
+});
+
+test("deleting a failed overwrite retires only that slot's warnings on commit", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await abortSave(p);
+  await abortNextWrite(p, "auto");
+  await p.tap("#play");
+  const status = p.locator("#status");
+  await expect(status).toContainText("Checkpoint failed");
+  await p.tap("#states");
+  p.on("dialog", (d) => d.accept());
+  const remove = p.getByText("Remove", { exact: true });
+  await abortNextWrite(p, "meta");
+  await remove.tap();
+  await expect(p.locator("#error")).toBeFocused();
+  await expect(status).toContainText("Save failed");
+  await expect(p.locator("#items img")).toHaveCount(1);
+  await remove.tap();
+  await expect(p.locator("#items img")).toHaveCount(0);
+  await expect(status).not.toContainText("Save failed");
+  await expect(status).toContainText("Checkpoint failed");
+  await p.tap("#close");
+  await p.tap("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await expect(status).toHaveText("State saved");
+  await expect(p.locator("#more")).toHaveText("More");
+  await p.tap("#more");
+  await expect(p.locator("#retry")).toBeHidden();
+});
+
 test("repeating a failed first Save clears only its own warning", async ({
   page: p,
 }) => {
@@ -1219,16 +1319,7 @@ test("aborted Load keeps paused progress until Retry load commits the selected s
   expect((await checkpoint(p)).snapshot).toBe(saved);
 });
 
-async function checkQueuedLoadRetry(p, fail) {
-  await play(p);
-  await p.tap("#save");
-  await expect(p.locator("#load")).toBeEnabled();
-  await p.tap("#play");
-  await expect(p.locator("#play")).toHaveText("Play");
-  await fail(p);
-  await resize(p, 480, 232);
-  await p.tap("#more");
-  const before = await checkpoint(p);
+async function delaySave(p, selector = "#save") {
   await p.evaluate(async () => {
     const { Store } = await import("./storage.js");
     const write = Store.prototype.write;
@@ -1240,8 +1331,57 @@ async function checkQueuedLoadRetry(p, fail) {
       return write.call(this, meta, changes);
     };
   });
-  await p.tap("#menu #save");
+  await p.tap(selector);
   await p.waitForFunction(() => !!window.finishSave);
+}
+
+for (const action of ["Load", "Export"])
+  test(`queued ${action} rejects an overwrite with the same timestamp`, async ({
+    page: p,
+  }) => {
+    await p.clock.setFixedTime(new Date("2026-12-18T10:00:00Z"));
+    await play(p);
+    await p.tap("#save");
+    await expect(p.locator("#load")).toBeEnabled();
+    const original = await selectedSnapshot(p);
+    const label = await p.locator("#target").textContent();
+    await p.keyboard.down("ArrowRight");
+    await expect.poll(() => p.evaluate(() => window.mask)).toBe(1);
+    await p.keyboard.up("ArrowRight");
+    await p.tap("#play");
+    await expect(p.locator("#play")).toHaveText("Play");
+    const before = await checkpoint(p);
+    expect(before.snapshot).not.toBe(original);
+    const downloads = [];
+    p.on("download", (file) => downloads.push(file.suggestedFilename()));
+    await delaySave(p);
+    if (action === "Load") await p.tap("#load");
+    else {
+      await p.tap("#states");
+      await p.getByText("Export", { exact: true }).tap();
+    }
+    await p.evaluate(() => window.finishSave());
+    await expect(
+      p.locator(action === "Load" ? "#status" : "#error"),
+    ).toContainText("State changed");
+    await expect(p.locator("#target")).toHaveText(label);
+    expect(await selectedSnapshot(p)).not.toBe(original);
+    expect(await checkpoint(p)).toEqual(before);
+    await expect(p.locator("#retryLoad")).toBeHidden();
+    expect(downloads).toEqual([]);
+  });
+
+async function checkQueuedLoadRetry(p, fail) {
+  await play(p);
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await p.tap("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await fail(p);
+  await resize(p, 480, 232);
+  await p.tap("#more");
+  const before = await checkpoint(p);
+  await delaySave(p, "#menu #save");
   await p.tap("#retryLoad");
   await expect(p.locator("#retryLoad")).toBeFocused();
   await p.evaluate(() => window.finishSave());

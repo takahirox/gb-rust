@@ -119,14 +119,30 @@ export function controls(enabled) {
       }
       const rect = node.getBoundingClientRect();
       if (!inside(rect, e)) return reject(e);
-      contacts.set(e.pointerId, { node, rect, multitouch: !e.isPrimary });
+      const captureTool = node.matches("#save,#load,#more,#full");
+      if (captureTool) node.setPointerCapture(e.pointerId);
+      contacts.set(e.pointerId, {
+        node,
+        rect,
+        captureTool,
+        multitouch: !e.isPrimary,
+      });
     },
     true,
   );
+  // Pending capture can be revoked without a lostpointercapture event.
+  function activeContact(e) {
+    const contact = contacts.get(e.pointerId);
+    if (contact?.captureTool && !contact.node.hasPointerCapture(e.pointerId)) {
+      contacts.delete(e.pointerId);
+      return;
+    }
+    return contact;
+  }
   addEventListener(
     "pointermove",
     (e) => {
-      const contact = contacts.get(e.pointerId);
+      const contact = activeContact(e);
       if (contact?.rect && !inside(contact.rect, e))
         contacts.delete(e.pointerId);
     },
@@ -134,19 +150,28 @@ export function controls(enabled) {
   );
   addEventListener("pointercancel", (e) => contacts.delete(e.pointerId), true);
   addEventListener(
+    "lostpointercapture",
+    (e) => {
+      if (contacts.get(e.pointerId)?.captureTool) contacts.delete(e.pointerId);
+    },
+    true,
+  );
+  addEventListener(
     "pointerup",
     (e) => {
-      const contact = contacts.get(e.pointerId);
+      const contact = activeContact(e);
       if (!contact) return;
       const { node, rect } = contact;
       if (node) {
         if (!inside(rect, e) || !valid(node, rect))
           return contacts.delete(e.pointerId);
-        if (contact.multitouch && node.matches("#save,#load,#more,#full")) {
+        if (contact.multitouch && contact.captureTool) {
           // Consume the contact first so any native click is rejected below.
           contacts.delete(e.pointerId);
           return node.click();
         }
+        // Normal implicit release after pointerup precedes the native click.
+        contact.captureTool = false;
       }
       // Drop contacts that produce no compatibility click.
       setTimeout(() => {

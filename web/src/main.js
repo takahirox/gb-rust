@@ -274,11 +274,9 @@ async function run(fn, background = false) {
 }
 async function write(meta, changes = [], action = "Save", target) {
   meta.settings = { ...settings };
-  // A new slot has a null target until its first successful Save.
-  const manual = action === "Save" && target !== undefined;
-  const removal = action === "Remove";
-  const errors = removal ? removalFailures : failures;
-  const failureKey = manual ? "state/" + target : (target ?? action);
+  const errors = action === "Remove" ? removalFailures : failures;
+  // New state (null) is a distinct target for both selection and Save.
+  const failureKey = target === undefined ? action : action + "/" + target;
   try {
     await db.write(meta, changes);
   } catch (e) {
@@ -291,10 +289,12 @@ async function write(meta, changes = [], action = "Save", target) {
     throw e;
   }
   // Retire only the warning for the operation and target that committed.
-  const recovered =
-    ((manual || removal) && errors.delete(failureKey)) ||
-    ((action === "Checkpoint" || action === "Load") &&
-      failures.delete("Checkpoint"));
+  let recovered = errors.delete(action === "Load" ? "Checkpoint" : failureKey);
+  if (action === "Delete state") {
+    // Neither an overwrite nor a selection can be retried after deletion.
+    for (const operation of ["Save", "Select state"])
+      if (failures.delete(operation + "/" + target)) recovered = true;
+  }
   // Only a committed change of target or slot contents invalidates Retry.
   const replaced =
     pendingLoad &&
@@ -736,7 +736,12 @@ function profiles() {
           const m = structuredClone(db.meta),
             g = game(m);
           g.profiles = g.profiles.filter((item) => item.id !== p.id);
-          await write(m, [["native/" + active.hash + "/" + p.id, null]]);
+          await write(
+            m,
+            [["native/" + active.hash + "/" + p.id, null]],
+            "Delete profile",
+            p.id,
+          );
           profiles();
         },
         row,
@@ -764,7 +769,7 @@ async function setTarget(id) {
   if (id !== null && !p.states.some((s) => s.id === id))
     throw Error("State removed. Check selection and retry.");
   p.target = id;
-  await write(m);
+  await write(m, [], "Select state", id);
   picker.close();
 }
 function preview(data) {
@@ -796,7 +801,7 @@ async function storeState(imported) {
   await write(
     meta,
     [["state/" + id, imported || core.snapshot()]],
-    "Save",
+    imported ? "Import state" : "Save",
     target,
   );
   if (imported) picker.close();
@@ -816,6 +821,11 @@ async function storeState(imported) {
   }
   say(imported ? "State imported" : "State saved");
 }
+function checkStateVersion(state) {
+  const current = profile(game()).states.find((s) => s.id === state.id);
+  if (!current || current.token !== state.token)
+    throw Error("State changed. Check selection and retry.");
+}
 function stateRow(p, s) {
   const row = line();
   row.id = "state-" + s.id;
@@ -827,15 +837,16 @@ function stateRow(p, s) {
   b.prepend(img);
   button(
     "Export",
-    async () => download(await db.required("state/" + s.id), ".gbstate"),
+    async () => {
+      checkStateVersion(s);
+      download(await db.required("state/" + s.id), ".gbstate");
+    },
     row,
   );
   button(
     "Remove",
     async () => {
-      const current = profile(game()).states.find((item) => item.id === s.id);
-      if (!current || current.token !== s.token)
-        throw Error("State changed. Check selection and retry.");
+      checkStateVersion(s);
       if (
         !confirm("Delete the state saved " + s.label + " from " + p.name + "?")
       )
@@ -844,7 +855,7 @@ function stateRow(p, s) {
         q = profile(game(m));
       q.states = q.states.filter((item) => item.id !== s.id);
       if (q.target === s.id) q.target = null;
-      await write(m, [["state/" + s.id, null]]);
+      await write(m, [["state/" + s.id, null]], "Delete state", s.id);
       states();
     },
     row,
@@ -888,7 +899,14 @@ async function loadState() {
   pendingLoad = null;
   say("State loaded");
 }
-$("load").onclick = () => run(loadState);
+$("load").onclick = () => {
+  const p = profile(game());
+  const selected = p.states.find((s) => s.id === p.target);
+  run(() => {
+    checkStateVersion(selected);
+    return loadState();
+  });
+};
 $("retryLoad").onclick = () => {
   const attempt = pendingLoad;
   run(() => {
