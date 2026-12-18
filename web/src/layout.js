@@ -101,6 +101,18 @@ export function layout($, release) {
     }
   }
   let previous = "";
+  function fallbackFocus() {
+    if (menu.open) return $("done");
+    if (compact.matches) return more;
+    return $("full").disabled ? $("open") : $("full");
+  }
+  // Native dialog focus restoration can fail if the opener moved into a
+  // closed menu or out of a still-modal one while the picker was open.
+  picker.addEventListener("close", () => {
+    const focus = document.activeElement;
+    if (!picker.open && (focus === document.body || picker.contains(focus)))
+      fallbackFocus().focus({ preventScroll: true });
+  });
   function update() {
     const mobile = compact.matches,
       full = document.body.classList.contains("immersive");
@@ -205,14 +217,7 @@ export function layout($, release) {
     ) {
       const visible =
         focus.getClientRects().length && (!menu.open || menu.contains(focus));
-      (visible
-        ? focus
-        : menu.open
-          ? $("done")
-          : mobile
-            ? more
-            : $("full")
-      ).focus({ preventScroll: true });
+      (visible ? focus : fallbackFocus()).focus({ preventScroll: true });
     }
   }
   more.onclick = () => {
@@ -220,7 +225,7 @@ export function layout($, release) {
     menu.showModal();
     update();
     $("options").scrollTop = 0;
-    ($("retry").hidden ? $("done") : $("retry")).focus();
+    ($("notice").querySelector("button:not([hidden])") || $("done")).focus();
   };
   $("done").onclick = () => menu.close();
   menu.onclose = () => {

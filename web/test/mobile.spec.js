@@ -618,6 +618,139 @@ test("failed lower-page selection keeps the live game and retries the actual fil
   expect(await p.evaluate(() => scrollY)).toBe(0);
 });
 
+async function checkpoint(p) {
+  return p.evaluate(async () => {
+    const { Store, identify } = await import("./storage.js");
+    const db = new Store();
+    await db.open();
+    const { hash, token, bytes } = await db.get("auto");
+    db.db.close();
+    return { hash, token, snapshot: await identify(bytes) };
+  });
+}
+
+test("a failed game selection and a later save have independent recovery", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#open");
+  await p.locator("#items input").setInputFiles({
+    name: "truncated.gb",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.alloc(8),
+  });
+  await expect(p.locator("#error")).toContainText("truncated.gb");
+  await p.tap("#close");
+  await p.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (data, key) {
+      if (key.startsWith("state/")) {
+        IDBObjectStore.prototype.put = put;
+        throw Error("manual state quota");
+      }
+      return put.call(this, data, key);
+    };
+  });
+  await p.tap("#save");
+  await p.tap("#more");
+  const status = p.locator("#status");
+  await expect(status).toContainText("truncated.gb");
+  await expect(status).toContainText("manual state quota");
+  const before = await checkpoint(p);
+  await p.getByRole("button", { name: "Retry checkpoint" }).click();
+  await expect(status).not.toContainText("manual state quota");
+  await expect(status).toContainText("truncated.gb");
+  await expect(p.locator("#load")).toBeDisabled();
+  const recovered = await checkpoint(p);
+  expect(recovered.token).not.toBe(before.token);
+  expect(recovered.hash).toBe(before.hash);
+  await p.tap("#done");
+  await expect
+    .poll(async () => (await checkpoint(p)).token, { timeout: 8000 })
+    .not.toBe(recovered.token);
+  await expect(p.locator("#more")).toHaveText("More!");
+  await p.tap("#more");
+  await p.getByRole("button", { name: "Retry open" }).click();
+  await expect(status).toContainText("truncated.gb");
+  await expect(p.locator("#name")).toHaveText("dmg.gb");
+});
+
+async function failLoad(p) {
+  await p.evaluate(() => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (key) {
+      if (key.startsWith("state/")) {
+        IDBObjectStore.prototype.get = get;
+        throw Error("temporary state read error");
+      }
+      return get.call(this, key);
+    };
+  });
+  await p.tap("#load");
+  await expect(p.locator("#status")).toContainText(
+    "temporary state read error",
+  );
+  await expect(p.locator("#more")).toHaveText("More!");
+}
+
+test("failed Load survives notifications and autosaves until the selected state is retried", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  const saved = await p.evaluate(async () => {
+    const { Store, identify } = await import("./storage.js");
+    const db = new Store();
+    await db.open();
+    const [profile] = db.meta.games[db.meta.last.hash].profiles;
+    const bytes = await db.required("state/" + profile.target);
+    db.db.close();
+    return identify(bytes);
+  });
+  await failLoad(p);
+  await p.tap("#mute");
+  const before = await checkpoint(p);
+  await expect
+    .poll(async () => (await checkpoint(p)).token, { timeout: 8000 })
+    .not.toBe(before.token);
+  await expect(p.locator("#play")).toHaveText("Pause");
+  await p.tap("#more");
+  await expect(p.locator("#status")).toContainText(
+    "temporary state read error",
+  );
+  expect((await checkpoint(p)).snapshot).not.toBe(saved);
+  const retry = p.getByRole("button", { name: "Retry load" });
+  await expect(retry).toBeFocused();
+  await retry.click();
+  await expect(p.locator("#status")).toHaveText("State loaded");
+  await expect(p.locator("#done")).toBeFocused();
+  await expect(p.locator("#more")).toHaveText("More");
+  expect((await checkpoint(p)).snapshot).toBe(saved);
+});
+
+test("queued Load retry cannot restore a replacement in the same slot", async ({
+  page: p,
+}) => {
+  await play(p);
+  await p.tap("#save");
+  await expect(p.locator("#load")).toBeEnabled();
+  await p.tap("#play");
+  await expect(p.locator("#play")).toHaveText("Play");
+  await failLoad(p);
+  await resize(p, 480, 232);
+  await p.tap("#more");
+  const before = await checkpoint(p);
+  await p.evaluate(() => {
+    document.querySelector("#menu #save").click();
+    document.querySelector("#retryLoad").click();
+  });
+  await expect(p.locator("#status")).toContainText("Check selection and retry");
+  await expect(p.locator("#retryLoad")).toBeHidden();
+  await expect(p.locator("#more")).toHaveText("More");
+  expect(await checkpoint(p)).toEqual(before);
+});
+
 for (const record of ["rom/", "native/", "auto"])
   test(`failed ${record} read is recoverable without replacing the stored session`, async ({
     page: p,
@@ -642,6 +775,28 @@ for (const record of ["rom/", "native/", "auto"])
     await p.tap("#retry");
     await expect(p.locator("#status")).toHaveText("Resumed dmg.gb");
     await expect(p.locator("#load")).toBeEnabled();
+  });
+
+for (const fromMenu of [false, true])
+  test(`Save data returns keyboard focus after moving ${fromMenu ? "out of" : "into"} More`, async ({
+    page: p,
+  }) => {
+    await play(p);
+    if (fromMenu) {
+      await resize(p, 568, 320);
+      await p.tap("#more");
+    }
+    await p.focus("#profiles");
+    await p.keyboard.press("Enter");
+    await expect(p.locator("#picker")).toBeVisible();
+    if (fromMenu) await resize(p, 844, 390);
+    else await resize(p, 568, 320);
+    await p.keyboard.press("Escape");
+    await expect(p.locator(fromMenu ? "#done" : "#more")).toBeFocused();
+    await p.keyboard.press("Tab");
+    await expect(p.locator(fromMenu ? "#status" : "#full")).toBeFocused();
+    await p.keyboard.press("Shift+Tab");
+    await expect(p.locator(fromMenu ? "#done" : "#more")).toBeFocused();
   });
 
 test("compact paused Save keeps More scroll, target, focus and screen stable", async ({
