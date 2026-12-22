@@ -131,6 +131,26 @@ button.pressed {
   grid-template-areas: "screen library" "tools tools" "notice notice";
   gap: 16px 32px;
   align-items: center;
+  /* Include the gaps between controls without blocking page scrolling. */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+#player
+  :is(
+    #library,
+    #notice,
+    #toast,
+    dialog,
+    #guide,
+    input,
+    textarea,
+    select,
+    [contenteditable]
+  ) {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
 }
 #screen {
   grid-area: screen;
@@ -329,9 +349,6 @@ input {
 }
 [data-key] {
   touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
 }
 #directions {
   width: calc(3 * var(--key));
@@ -807,9 +824,6 @@ body.immersive {
   display: grid;
   flex: none;
   overflow: hidden;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
 }
 #directions button {
   padding: 0;
