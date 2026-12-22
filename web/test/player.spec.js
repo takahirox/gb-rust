@@ -292,6 +292,66 @@ test("narrow landscape keeps the game name and both pickers clear of Select and 
   }
 });
 
+test("selection, drag and context menus are suppressed only during gameplay interactions", async ({
+  page: p,
+}) => {
+  await ready(p);
+  await open(p);
+  async function check(selector, protectedArea) {
+    const node = p.locator(selector).first();
+    await expect(node).toBeVisible();
+    const result = await node.evaluate((el) => {
+      const canceled = (type, target = el) =>
+        !target.dispatchEvent(
+          new Event(type, { bubbles: true, cancelable: true }),
+        );
+      return [
+        getComputedStyle(el).userSelect === "none",
+        canceled("selectstart", el.firstChild || el),
+        canceled("dragstart"),
+        canceled("contextmenu"),
+      ];
+    });
+    expect(result, selector).toEqual(Array(4).fill(protectedArea));
+  }
+  for (const full of [false, true]) {
+    if (full) await p.click("#full");
+    for (const selector of [
+      "#player",
+      "#screen",
+      "canvas",
+      "#tools",
+      "#play",
+      "#back",
+      "#fast",
+      "#display span:visible",
+    ])
+      await check(selector, true);
+    for (const selector of ["#status", "#speed", "#volume"])
+      await check(selector, false);
+    await p.click("#settings");
+    await check("#items p", false);
+    await p.click("#close");
+  }
+  await p.click("#full");
+  await check("#name", false);
+  await p.click("#help");
+  await check("#guide p", false);
+  await p.keyboard.press("Escape");
+  await p.setViewportSize({ width: 390, height: 844 });
+  for (const selector of [
+    "#left",
+    "#quick",
+    "#more",
+    "#directions",
+    "#actions",
+    "#start",
+  ])
+    await check(selector, true);
+  await p.click("#more");
+  await check("#menu #display span", false);
+});
+
 test("native fullscreen and game picker", async ({ page: p }) => {
   await ready(p);
   await open(p);
