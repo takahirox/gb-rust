@@ -1695,6 +1695,53 @@ test("all styles in compact portrait and landscape retain geometry across CSS fu
   }
 });
 
+test("long drags across gameplay controls retain only the original holds", async ({
+  page: p,
+}) => {
+  const touch = await play(p);
+  const released = async () => {
+    await expect(p.locator(".pressed")).toHaveCount(0);
+    await expect(p.locator("#menu")).toBeHidden();
+    expect(await p.evaluate(() => getSelection().isCollapsed)).toBe(true);
+  };
+  for (const style of modes) {
+    await mode(p, style);
+    const pad = await point(p, "#directions", 1);
+    const right = { ...pad, x: pad.x + 45 };
+    const a = await point(p, '[data-key="16"]', 2);
+    const fast = await point(p, "#fast", 3);
+    await touch("touchStart", pad);
+    await touch("touchMove", right);
+    await touch("touchStart", right, a, fast);
+    await p.waitForTimeout(650);
+    await touch(
+      "touchMove",
+      right,
+      await point(p, '[data-key="32"]', 2),
+      await point(p, "#back", 3),
+    );
+    await expect.poll(() => p.evaluate(() => window.mask)).toBe(1 | 16);
+    await expect(p.locator("#fast")).toHaveAttribute("aria-pressed", "true");
+    await expect(p.locator("#back")).toHaveAttribute("aria-pressed", "false");
+    await touch("touchCancel");
+    await released();
+  }
+  const start = await box(p, "#start");
+  const gap = { id: 1, x: start.x + 30, y: start.y - 12 };
+  for (const selector of ["#back", "canvas", null]) {
+    const origin = selector ? await point(p, selector, 1) : gap;
+    await touch("touchStart", origin);
+    await p.waitForTimeout(650);
+    await expect(p.locator("#back")).toHaveAttribute(
+      "aria-pressed",
+      String(selector === "#back"),
+    );
+    await touch("touchMove", await point(p, "#more", 1));
+    await touch("touchEnd");
+    await released();
+  }
+});
+
 test("rewind and directional capture end independently across interruptions", async ({
   page: p,
 }) => {

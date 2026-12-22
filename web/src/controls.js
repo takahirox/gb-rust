@@ -50,6 +50,22 @@ export function controls(enabled) {
     for (const n of held.values()) mask |= n;
     pressed(mask);
   }
+  // Delegate to the player so controls moved into More regain native behavior.
+  const player = document.getElementById("player");
+  function preventGameplayDefault(e) {
+    // selectstart can originate on a text node.
+    const target =
+      e.target instanceof Element ? e.target : e.target.parentElement;
+    if (
+      !target.closest(
+        "#library, #notice, #toast, dialog, #guide, input, textarea, select, [contenteditable]",
+      )
+    )
+      e.preventDefault();
+  }
+  for (const type of ["selectstart", "dragstart", "contextmenu"])
+    player.addEventListener(type, preventGameplayDefault);
+
   const pad = document.getElementById("directions");
   let stick;
   const contacts = new Map();
@@ -283,7 +299,6 @@ export function controls(enabled) {
         (e) => {
           if (pointers.get(e.pointerId)?.node === node) end(e.pointerId);
         };
-    node.oncontextmenu = (e) => e.preventDefault();
   }
   for (const b of buttons) {
     b.onkeydown = (e) => {
