@@ -35,6 +35,8 @@ async function play(p) {
     const record = History.prototype.record;
     History.prototype.record = function (core, pads) {
       window.mask = pads;
+      if (window.transitions && window.transitions.at(-1) !== pads)
+        window.transitions.push(pads);
       return record.call(this, core, pads);
     };
   });
@@ -77,10 +79,262 @@ test("eight digital sectors, both thresholds and bidirectional angular hysteresi
   }
 });
 
+test("face slides repeat only on re-entry and sample one mask per frame", async ({
+  page: p,
+}) => {
+  const touch = await play(p);
+  const a = await point(p, '[data-key="16"]', 1);
+  const b = await point(p, '[data-key="32"]', 1);
+  const pair = await point(p, "#pair", 1);
+  const group = await box(p, "#actions");
+  const neutral = { ...pair, y: group.y + 3, radiusX: 14, radiusY: 14 };
+  const edge = (await box(p, "#pair")).x;
+  const mask = (bits) =>
+    p.waitForFunction((bits) => window.mask === bits, bits);
+  await p.evaluate(() => (window.transitions = []));
+  await touch("touchStart", neutral);
+  await p.waitForFunction(() => window.transitions[0] === 0);
+  for (let i = 0; i < 3; i++) {
+    await touch("touchMove", a);
+    await mask(16);
+    await touch("touchMove", neutral);
+    await mask(0);
+  }
+  await touch("touchMove", b);
+  await mask(32);
+  await touch("touchMove", pair);
+  await mask(48);
+  // Small motion across the left edge stays in the pair. The contact
+  // remains held for multiple frames without generating any extra taps.
+  await touch("touchMove", { ...b, x: edge - 0.5 });
+  await frame(p);
+  await touch("touchMove", pair);
+  await frame(p);
+  await touch("touchMove", a);
+  await mask(16);
+  await touch("touchMove", pair);
+  await mask(48);
+  await touch("touchMove", neutral);
+  await mask(0);
+  await touch("touchMove", b);
+  await mask(32);
+  await touch("touchEnd");
+  await mask(0);
+  expect(await p.evaluate(() => window.transitions)).toEqual([
+    0, 16, 0, 16, 0, 16, 0, 32, 48, 16, 48, 0, 32, 0,
+  ]);
+});
+
+test("slide and combinations independently control down, movement and outside release", async ({
+  page: p,
+}) => {
+  const touch = await play(p);
+  await p.evaluate(async () => {
+    const { History } = await import("./machine.js");
+    const clear = History.prototype.clear;
+    History.prototype.clear = function () {
+      window.historyCleared = true;
+      clear.call(this);
+    };
+  });
+  const a = await point(p, '[data-key="16"]', 1);
+  const b = await point(p, '[data-key="32"]', 1);
+  const pair = await point(p, "#pair", 1);
+  const outside = await point(p, "#start", 1);
+  const mask = async (value) => {
+    await frame(p);
+    expect(await p.evaluate(() => window.mask)).toBe(value);
+  };
+  for (const slide of [true, false]) {
+    for (const combinations of [true, false]) {
+      await p.tap("#more");
+      await p.setChecked("#slide", slide);
+      await p.setChecked("#combinations", combinations);
+      await p.tap("#done");
+      await expect(p.locator("#pair")).toBeVisible({ visible: combinations });
+      expect(await point(p, '[data-key="16"]', 1)).toEqual(a);
+      for (const [origin, bits] of [
+        [a, 16],
+        [pair, combinations ? 48 : 0],
+      ]) {
+        await touch("touchStart", origin);
+        await mask(bits);
+        await touch("touchMove", b);
+        await mask(slide ? 32 : bits);
+        await touch("touchMove", pair);
+        await mask(slide ? (combinations ? 48 : 0) : bits);
+        await touch("touchMove", outside);
+        await mask(slide ? 0 : bits);
+        await touch("touchEnd");
+        await mask(0);
+      }
+    }
+  }
+  expect(await p.evaluate(() => window.historyCleared)).toBeFalsy();
+});
+
+test("compact face targets combine with keyboard and gamepad holds", async ({
+  page: p,
+}) => {
+  const touch = await play(p);
+  await p.evaluate(() => {
+    navigator.getGamepads = () => [
+      { connected: true, mapping: "standard", buttons: [], axes: [0, -1] },
+    ];
+  });
+  const mask = () => p.evaluate(() => window.mask);
+  for (const [width, height] of [
+    [320, 568],
+    [568, 320],
+    [620, 200],
+  ]) {
+    await resize(p, width, height);
+    await p.keyboard.down("KeyX");
+    await expect.poll(mask).toBe(20);
+    await touch("touchStart", await point(p, "#pair", 1));
+    await expect.poll(mask).toBe(52);
+    await touch("touchMove", await point(p, '[data-key="16"]', 1));
+    await expect.poll(mask).toBe(20);
+    await p.keyboard.up("KeyX");
+    await frame(p);
+    expect(await mask()).toBe(20);
+    await touch("touchMove", await point(p, '[data-key="32"]', 1));
+    await expect.poll(mask).toBe(36);
+    await touch("touchEnd");
+    await expect.poll(mask).toBe(4);
+  }
+});
+
+test("a pair shares A with another finger alongside direction, speed and rewind", async ({
+  page: p,
+}) => {
+  const touch = await play(p);
+  const pair = await point(p, "#pair", 1);
+  const a = await point(p, '[data-key="16"]', 2);
+  const pad = await point(p, "#directions", 3);
+  const right = { ...pad, x: pad.x + 40 };
+  const fast = await point(p, "#fast", 4);
+  const back = await point(p, "#back", 5);
+  const mask = () => p.evaluate(() => window.mask);
+  await touch("touchStart", pair, a, right, fast);
+  await expect.poll(mask).toBe(49);
+  await expect(p.locator("#fast")).toHaveAttribute("aria-pressed", "true");
+  await touch("touchStart", pair, a, right, fast, back);
+  await expect(p.locator("#back")).toHaveAttribute("aria-pressed", "true");
+  await touch("touchEnd", pair);
+  await expect(p.locator('[data-key="32"]')).not.toHaveClass(/pressed/);
+  await touch("touchEnd", back);
+  await expect.poll(mask).toBe(17);
+  await touch("touchEnd", a);
+  await expect.poll(mask).toBe(1);
+  await expect(p.locator("#fast")).toHaveAttribute("aria-pressed", "true");
+  await touch("touchCancel");
+  await expect.poll(mask).toBe(0);
+  await expect(p.locator(".pressed")).toHaveCount(0);
+});
+
+test("face capture cannot acquire tools or be acquired from outside", async ({
+  page: p,
+}) => {
+  const touch = await play(p);
+  const pair = await point(p, "#pair", 1);
+  const group = await box(p, "#actions");
+  await p.evaluate(() => {
+    window.clicks = [];
+    document.addEventListener("click", (e) => window.clicks.push(e.target.id));
+  });
+  for (const selector of [
+    "#start",
+    "#select",
+    "#directions",
+    "#save",
+    "#load",
+    "#back",
+    "#fast",
+    "#more",
+    "#full",
+    "#volume",
+    "#speed",
+  ]) {
+    const target = await point(p, selector, 1);
+    await touch("touchStart", pair);
+    await expect.poll(() => p.evaluate(() => window.mask)).toBe(48);
+    await touch("touchMove", target);
+    await expect(p.locator(".pressed")).toHaveCount(0);
+    await touch("touchMove", pair);
+    await expect.poll(() => p.evaluate(() => window.mask)).toBe(48);
+    await touch("touchMove", target);
+    await touch("touchEnd");
+    await expect(p.locator(".pressed")).toHaveCount(0);
+  }
+  for (const outside of [
+    await point(p, "#start", 1),
+    await point(p, "#save", 1),
+    { ...pair, y: group.y - 2, radiusX: 14, radiusY: 14 },
+  ]) {
+    await touch("touchStart", outside);
+    await touch("touchMove", pair);
+    await frame(p);
+    await expect(p.locator("#actions .pressed")).toHaveCount(0);
+    await touch("touchEnd");
+  }
+  expect(await p.evaluate(() => window.clicks)).toEqual([]);
+  await expect(p.locator("#volume")).toHaveValue("100");
+  await expect(p.locator("#load")).toBeDisabled();
+});
+
+test("interrupted face contacts cannot resume by moving", async ({
+  page: p,
+}) => {
+  const touch = await play(p);
+  await p.evaluate(() => {
+    document
+      .getElementById("actions")
+      .addEventListener("pointerdown", (e) => (window.faceId = e.pointerId));
+  });
+  for (const event of [
+    "capture",
+    "blur",
+    "menu",
+    "pause",
+    "rotation",
+    "fullscreen",
+  ]) {
+    const pair = await point(p, "#pair", 1);
+    await touch("touchStart", pair);
+    await expect(p.locator("#actions .pressed")).toHaveCount(2);
+    if (event === "capture")
+      await p.evaluate(() =>
+        document.getElementById("actions").releasePointerCapture(window.faceId),
+      );
+    if (event === "blur")
+      await p.evaluate(() => dispatchEvent(new Event("blur")));
+    if (event === "menu") {
+      await p.click("#more");
+      await p.uncheck("#slide");
+      await p.check("#slide");
+      await p.click("#done");
+    }
+    if (event === "pause") {
+      await p.click("#play");
+      await expect(p.locator("#play")).toHaveText("Play");
+      await p.click("#play");
+    }
+    if (event === "fullscreen") await p.click("#full");
+    if (event === "rotation") await resize(p, 390, 844);
+    await expect(p.locator(".pressed")).toHaveCount(0);
+    await touch("touchMove", await point(p, '[data-key="16"]', 1));
+    await frame(p);
+    await expect(p.locator(".pressed")).toHaveCount(0);
+    await touch("touchEnd");
+  }
+});
+
 test("wide D-pad contacts start diagonally in all four corners and slide to vertical", async ({
   page: p,
 }) => {
   const touch = await play(p);
+  await mode(p, "dpad");
   const pad = await box(p, "#directions");
   const pointOnPad = (x, y) => ({
     id: 1,
@@ -233,7 +487,7 @@ for (const style of modes) {
       " keeps independent holds through Save, failure and outside movement",
     async ({ page: p }) => {
       const touch = await play(p);
-      await expect(p.locator("#directional")).toHaveValue("dpad");
+      await expect(p.locator("#directional")).toHaveValue("fixed");
       await mode(p, style);
       const origin = await point(p, "#directions", 1),
         a = await point(p, '[data-key="16"]', 2),
@@ -378,7 +632,21 @@ test("safe picture, row budgets, side assignment and actual system clearances", 
   await p.addInitScript(
     () => (Element.prototype.requestFullscreen = undefined),
   );
+  // Exercise 72 layouts plus 32 fullscreen comparisons.
+  test.slow();
   await play(p);
+  const measure = () =>
+    p.evaluate(() => {
+      const result = {};
+      for (const e of document.querySelectorAll(
+        "canvas,.side button,.side input,.side select,#directions,#pair",
+      )) {
+        if (e.parentElement.id === "directions") continue;
+        const r = e.getBoundingClientRect();
+        if (r.width) result[e.id || e.dataset.key || "video"] = r.toJSON();
+      }
+      return result;
+    });
   const sizes = [
     [390, 844],
     [375, 812],
@@ -421,17 +689,7 @@ test("safe picture, row budgets, side assignment and actual system clearances", 
       await resize(p, width, height);
       const w = width - left - right,
         h = height - top - bottom;
-      const shapes = await p.evaluate(() => {
-        const result = {};
-        for (const e of document.querySelectorAll(
-          "canvas,.side button,.side input,.side select,#directions",
-        )) {
-          if (e.parentElement.id === "directions") continue;
-          const r = e.getBoundingClientRect();
-          if (r.width) result[e.id || e.dataset.key || "video"] = r.toJSON();
-        }
-        return result;
-      });
+      const shapes = await measure();
       const context = JSON.stringify({ width, height, hidden, left });
       expect(await p.evaluate(() => scrollY), context).toBe(0);
       const picture = shapes.video;
@@ -450,11 +708,16 @@ test("safe picture, row budgets, side assignment and actual system clearances", 
       if (width === 844 && !left)
         for (const key of ["states", "profiles", "volume", "mute", "speed"])
           expect(shapes[key]).toBeDefined();
+      if (!hidden) {
+        expect(shapes[32].right).toBeCloseTo(shapes.pair.x, 1);
+        expect(shapes.pair.right).toBeCloseTo(shapes[16].x, 1);
+        expect(shapes[32].y - shapes[16].y).toBe(h < 220 ? 0 : 12);
+      } else expect(shapes.pair).toBeUndefined();
       for (const [key, r] of Object.entries(shapes)) {
         expect(
           Math.min(r.width, r.height),
           context + key,
-        ).toBeGreaterThanOrEqual(44);
+        ).toBeGreaterThanOrEqual(key === "pair" ? 24 : 44);
         expect(r.x).toBeGreaterThanOrEqual(left - 0.1);
         expect(r.right, context + key).toBeLessThanOrEqual(width - right + 0.1);
         expect(r.y, context + key).toBeGreaterThanOrEqual(top - 0.1);
@@ -516,22 +779,7 @@ test("safe picture, row budgets, side assignment and actual system clearances", 
         expect(
           await p.evaluate(() => document.body.classList.contains("immersive")),
         ).toBe(true);
-        for (const [id, r] of Object.entries(shapes)) {
-          const current = await box(
-            p,
-            id === "video"
-              ? "canvas"
-              : Number(id)
-                ? '[data-key="' + id + '"]'
-                : "#" + id,
-          );
-          expect(current, context + id).toEqual({
-            x: r.x,
-            y: r.y,
-            width: r.width,
-            height: r.height,
-          });
-        }
+        expect(await measure(), context).toEqual(shapes);
         await p.tap("#full");
       }
     }
@@ -542,6 +790,7 @@ test("early capture loss, two Speed fingers and release over a newly opened dial
   page: p,
 }) => {
   const touch = await play(p);
+  await mode(p, "dpad");
   await p.evaluate(() => {
     window.ids = [];
     document.addEventListener(
@@ -575,7 +824,7 @@ test("early capture loss, two Speed fingers and release over a newly opened dial
   await expect(p.locator(".pressed")).toHaveCount(0);
 });
 
-test("More, Settings and offline reload share just one pad preference", async ({
+test("More, Settings and offline reload share touch preferences", async ({
   page: p,
   context,
 }) => {
@@ -587,7 +836,10 @@ test("More, Settings and offline reload share just one pad preference", async ({
     "Fixed joystick",
     "Floating joystick",
   ]);
-  await p.selectOption("#directional", "fixed");
+  await expect(p.locator("#slide")).toBeChecked();
+  await expect(p.locator("#combinations")).toBeChecked();
+  await p.getByText("Slide input", { exact: true }).tap();
+  await p.selectOption("#directional", "dpad");
   await p.tap("#close");
   await p.evaluate(() => scrollTo(0, 0));
   await p.tap("#full");
@@ -595,7 +847,10 @@ test("More, Settings and offline reload share just one pad preference", async ({
     .poll(() => p.evaluate(() => !!document.fullscreenElement))
     .toBe(true);
   await p.tap("#more");
-  await expect(p.locator("#directional")).toHaveValue("fixed");
+  await expect(p.locator("#directional")).toHaveValue("dpad");
+  await expect(p.locator("#slide")).not.toBeChecked();
+  await expect(p.locator("#combinations")).toBeChecked();
+  await p.getByText("Adjacent button combinations", { exact: true }).tap();
   await p.selectOption("#directional", "floating");
   await p.tap("#togglePads");
   await expect(p.locator("#directions")).toBeHidden();
@@ -611,6 +866,9 @@ test("More, Settings and offline reload share just one pad preference", async ({
   await p.tap("#more");
   await expect(p.locator("#directional")).toHaveValue("floating");
   await expect(p.locator("#togglePads")).toHaveText("Show touch pads");
+  await expect(p.locator("#slide")).not.toBeChecked();
+  await expect(p.locator("#combinations")).not.toBeChecked();
+  await p.tap("#slide");
   await p.tap("#togglePads");
   await expect(p.locator("#directions")).toBeVisible();
   await p.reload();
@@ -619,8 +877,11 @@ test("More, Settings and offline reload share just one pad preference", async ({
     "floating",
   );
   await resize(p, 568, 320);
+  await expect(p.locator("#pair")).toBeHidden();
   await p.tap("#more");
   await p.tap("#settings");
+  await expect(p.locator("#slide")).toBeChecked();
+  await expect(p.locator("#combinations")).not.toBeChecked();
   await expect(p.locator("#directional")).toHaveValue("floating");
   await p.tap("#close");
   await expect(p.locator("#settings")).toBeFocused();
@@ -634,15 +895,24 @@ test("invalid and unavailable local preferences retain a working live choice", a
   await p.addInitScript(() => {
     localStorage.setItem("gb-rust:/gb-rust/:directional", "sideways");
     localStorage.setItem("gb-rust:/gb-rust/:pads", "invalid");
+    localStorage.setItem("gb-rust:/gb-rust/:slide", "invalid");
+    localStorage.setItem("gb-rust:/gb-rust/:combinations", "invalid");
     Storage.prototype.setItem = () => {
       throw Error("denied");
     };
   });
   await play(p);
-  await expect(p.locator("#directional")).toHaveValue("dpad");
-  await mode(p, "fixed");
+  await expect(p.locator("#directional")).toHaveValue("fixed");
+  await expect(p.locator("#slide")).toBeChecked();
+  await expect(p.locator("#combinations")).toBeChecked();
+  await p.tap("#more");
+  await p.tap("#combinations");
+  await p.tap("#done");
+  await expect(p.locator("#pair")).toBeHidden();
+  await mode(p, "dpad");
   await p.reload();
-  await expect(p.locator("#directional")).toHaveValue("dpad");
+  await expect(p.locator("#pair")).toBeVisible();
+  await expect(p.locator("#directional")).toHaveValue("fixed");
   await p.evaluate(() => localStorage.clear());
   await p.addInitScript(() => {
     Storage.prototype.getItem = () => {
@@ -1695,7 +1965,7 @@ test("all styles in compact portrait and landscape retain geometry across CSS fu
   }
 });
 
-test("long drags across gameplay controls retain only the original holds", async ({
+test("long drags switch face buttons while direction and speed keep their own holds", async ({
   page: p,
 }) => {
   const touch = await play(p);
@@ -1720,7 +1990,7 @@ test("long drags across gameplay controls retain only the original holds", async
       await point(p, '[data-key="32"]', 2),
       await point(p, "#back", 3),
     );
-    await expect.poll(() => p.evaluate(() => window.mask)).toBe(1 | 16);
+    await expect.poll(() => p.evaluate(() => window.mask)).toBe(1 | 32);
     await expect(p.locator("#fast")).toHaveAttribute("aria-pressed", "true");
     await expect(p.locator("#back")).toHaveAttribute("aria-pressed", "false");
     await touch("touchCancel");

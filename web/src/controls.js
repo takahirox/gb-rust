@@ -20,13 +20,30 @@ export function joystickMask(x, y, previous = 0) {
   if (previous && Math.abs(delta) <= 27.5) return previous;
   return sectors[Math.round(angle / 45) % 8];
 }
-function inside(r, e) {
+function inside(r, e, margin = 0) {
   return (
-    e.clientX >= r.left &&
-    e.clientX < r.right &&
-    e.clientY >= r.top &&
-    e.clientY < r.bottom
+    e.clientX >= r.left - margin &&
+    e.clientX < r.right + margin &&
+    e.clientY >= r.top - margin &&
+    e.clientY < r.bottom + margin
   );
+}
+// Keep the previous region through 1 CSS pixel of edge jitter. The group
+// bounds and a disabled pair's gap are always hard stops.
+function faceMask({ rect, singles, pair }, e, previous) {
+  const both = 16 | 32;
+  if (!inside(rect, e)) return 0;
+  if (pair && previous === both && inside(pair, e, 1)) return both;
+  for (const { box, bits } of singles) {
+    if (!pair && !inside(box, e)) continue;
+    const radius = box.width / 2;
+    const distance = Math.hypot(
+      e.clientX - box.left - radius,
+      e.clientY - box.top - radius,
+    );
+    if (distance <= radius + (previous === bits ? 1 : 0)) return bits;
+  }
+  return pair && inside(pair, e) ? both : 0;
 }
 export function controls(enabled) {
   const held = new Map();
@@ -67,12 +84,16 @@ export function controls(enabled) {
     player.addEventListener(type, preventGameplayDefault);
 
   const pad = document.getElementById("directions");
+  const face = document.getElementById("actions");
+  const pair = document.getElementById("pair");
+  const slide = document.getElementById("slide");
+  const singles = buttons.filter((b) => face.contains(b));
   let stick;
   const contacts = new Map();
-  // Chromium can retarget a wide corner touch to a nearby arrow button.
-  // The whole pad owns the contact, including the gaps between arrows.
+  // Chromium can retarget wide touches to a nearby button. Let each
+  // group own its entire surface, including the gaps between buttons.
   const action = (e) =>
-    e.target.closest?.("#directions") ||
+    e.target.closest?.("#directions,#actions") ||
     e.target.closest?.("button,select,input,canvas,a,label");
   function resetStick() {
     stick = null;
@@ -113,7 +134,7 @@ export function controls(enabled) {
   }
   // Give Chromium a clickable target across the entire surface (including
   // joystick edges and D-pad corners) before it adjusts wide touch hits.
-  pad.onclick = (e) => e.preventDefault();
+  pad.onclick = face.onclick = (e) => e.preventDefault();
   function reject(e) {
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -209,7 +230,16 @@ export function controls(enabled) {
         !inside(contact.rect, e) ||
         !valid(contact.node, contact.rect)
       )
-        reject(e);
+        return reject(e);
+      // Chromium forwards a label tap with the same, now consumed, touch
+      // ID. Activate its checkbox once, only after validating the label.
+      if (
+        contact.node.matches("#controls label") &&
+        contact.node.control?.type === "checkbox"
+      ) {
+        e.preventDefault();
+        contact.node.control.click();
+      }
     },
     true,
   );
@@ -244,6 +274,10 @@ export function controls(enabled) {
     if (!owner || !enabled()) return;
     if (!owner.node.hasPointerCapture(id)) return end(id);
     if (!valid(owner.node, owner.rect)) return clear();
+    if (owner.node === face) {
+      if (slide.checked) set(id, faceMask(owner, e, held.get(id)));
+      return;
+    }
     if (owner.node !== pad) return;
     const { x, y, width: w, height: h } = owner.rect;
     const px = e.clientX - x,
@@ -277,7 +311,16 @@ export function controls(enabled) {
     if (!enabled() || !inside(rect, e) || (node === pad && stick)) return;
     e.preventDefault();
     node.setPointerCapture(id);
-    pointers.set(id, { node, rect });
+    const owner = { node, rect };
+    pointers.set(id, owner);
+    if (node === face) {
+      owner.singles = singles.map((button) => ({
+        box: button.getBoundingClientRect(),
+        bits: +button.dataset.key,
+      }));
+      owner.pair = pair.hidden ? null : pair.getBoundingClientRect();
+      return set(id, faceMask(owner, e));
+    }
     if (node !== pad) return set(id, +node.dataset.key);
     if (pad.dataset.input !== "dpad") {
       const floating = pad.dataset.input === "floating";
@@ -290,7 +333,11 @@ export function controls(enabled) {
     }
     move(e);
   }
-  for (const node of [pad, ...buttons.filter((b) => !pad.contains(b))]) {
+  for (const node of [
+    pad,
+    face,
+    ...buttons.filter((b) => !pad.contains(b) && !face.contains(b)),
+  ]) {
     node.onpointerdown = down;
     node.onpointermove = move;
     node.onpointerup =

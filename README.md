@@ -59,8 +59,8 @@ keeps its toolbar and the Save data button beside Current game.
 
 Choose **Settings → Controls → Directional input**, or open **More**.
 
-- **D-pad** is the default. Slide across the pad for diagonals.
-- **Fixed joystick** measures your thumb from the ring's center.
+- **Fixed joystick** (default) measures your thumb from the ring's center.
+- **D-pad** lets you slide across the pad for diagonals.
 - **Floating joystick** starts at the first contact inside the outline.
   Lift and touch again to choose a new center.
 
@@ -69,9 +69,22 @@ return inside 8 to release. A 5° margin at each sector edge reduces jitter.
 A drag can continue outside the pad. Moving the controls, changing style or
 opening a menu releases active touches. The player remembers style and pad
 visibility on this browser when local preferences are available. Controller
-connection never hides the pads. SGB games can use up to four standard
-controllers in connection order. All directions also control MBC7 tilt
-without sensor permissions.
+connection never hides the pads.
+
+Two independent options in **Controls** start on. The player remembers
+both along with your directional choice.
+
+- **Slide input** lets you start anywhere in the B/A cluster. Slide onto
+  a button to press, stay there to hold, or slide into empty space to
+  release. Slide back to repeat at your own pace. Turn this off to keep
+  the initial press until you lift your finger.
+- **Adjacent button combinations** lets you press both buttons with one
+  thumb on **A+B** between them. With Slide input on, moving from B through
+  A+B to A releases just B. Turn combinations off to leave the gap neutral.
+  You can still use two fingers.
+
+SGB games can use up to four standard controllers in connection order.
+All directions also control MBC7 tilt without sensor permissions.
 
 Choose a multiplier (¼, ½, ¾, 1½, 2, 3, 4 or 8×). Hold the right arrows to
 use it and release for normal speed. Hold the left arrows to rewind, even
