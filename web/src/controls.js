@@ -132,9 +132,9 @@ export function controls(enabled) {
       }
     }
   }
-  // Give Chromium a clickable target across the entire surface (including
-  // joystick edges and D-pad corners) before it adjusts wide touch hits.
-  pad.onclick = face.onclick = (e) => e.preventDefault();
+  // Give Chromium a clickable target even in the neutral margins.
+  for (const group of [pad, face])
+    group.parentElement.onclick = (e) => e.preventDefault();
   function reject(e) {
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -142,13 +142,26 @@ export function controls(enabled) {
   addEventListener(
     "pointerdown",
     (e) => {
-      if (e.pointerType !== "touch") return;
+      const touch = e.pointerType === "touch";
+      if (touch) {
+        contacts.delete(e.pointerId);
+        // A second finger can suppress the first finger's click, even if
+        // the second finger lifts before the first one.
+        if (!e.isPrimary)
+          for (const contact of contacts.values()) contact.multitouch = true;
+      }
+      // Route before rejecting retargeted touches. A wide contact can land
+      // in the neutral margin yet be dispatched to a nearby tool or vice versa.
+      const target = touch
+        ? document.elementFromPoint(e.clientX, e.clientY)
+        : e.target;
+      const landing = target?.closest?.(".landing");
+      if (landing && inside(landing.getBoundingClientRect(), e)) {
+        // No gameplay contact should authorize a compatibility click.
+        return down(e, landing.firstElementChild);
+      }
+      if (!touch) return;
       const node = action(e);
-      contacts.delete(e.pointerId);
-      // A second finger can suppress the first finger's click, even if
-      // the second finger lifts before the first one.
-      if (!e.isPrimary)
-        for (const contact of contacts.values()) contact.multitouch = true;
       if (!node) {
         // Preserve a deliberate tap on the library dialog backdrop.
         if (e.target.id === "picker") contacts.set(e.pointerId, { node: null });
@@ -283,20 +296,28 @@ export function controls(enabled) {
     const px = e.clientX - x,
       py = e.clientY - y;
     if (stick?.id === id) {
+      // Clamp the artwork independently of the floating stick's true origin.
+      const clamp = (v) => Math.max(0.18 * w, Math.min(0.82 * w, v));
+      // A fixed stick owns the contact immediately but only starts steering
+      // on entry. After that the thumb is free to leave the pad.
+      if (!stick.engaged) {
+        if (!stick.floating && !inside(owner.rect, e)) return;
+        stick.engaged = true;
+        stick.cx = clamp(stick.x);
+        stick.cy = clamp(stick.y);
+        pad.style.setProperty("--cx", stick.cx + "px");
+        pad.style.setProperty("--cy", stick.cy + "px");
+        pad.classList.add("engaged");
+      }
       const dx = px - stick.x,
         dy = py - stick.y;
       const scale = Math.min(1, w / 4 / Math.hypot(dx, dy));
-      const clamp = (v) => Math.max(0.18 * w, Math.min(0.82 * w, v));
-      pad.style.setProperty(
-        "--dx",
-        clamp(stick.x + dx * scale) - stick.x + "px",
-      );
-      pad.style.setProperty(
-        "--dy",
-        clamp(stick.y + dy * scale) - stick.y + "px",
-      );
+      const { cx, cy } = stick;
+      pad.style.setProperty("--dx", clamp(cx + dx * scale) - cx + "px");
+      pad.style.setProperty("--dy", clamp(cy + dy * scale) - cy + "px");
       set(id, joystickMask(dx, dy, held.get(id)));
     } else {
+      if (!inside(owner.rect, e)) return set(id, 0);
       set(
         id,
         (px < 0.36 * w ? 2 : px > 0.64 * w ? 1 : 0) |
@@ -304,32 +325,32 @@ export function controls(enabled) {
       );
     }
   }
-  function down(e) {
-    const node = e.currentTarget,
-      rect = node.getBoundingClientRect(),
+  function down(e, node) {
+    if (!enabled() || (node === pad && stick)) return;
+    const rect = node.getBoundingClientRect(),
       id = e.pointerId;
-    if (!enabled() || !inside(rect, e) || (node === pad && stick)) return;
+    if (node !== face && node !== pad && !inside(rect, e)) return;
     e.preventDefault();
-    node.setPointerCapture(id);
     const owner = { node, rect };
-    pointers.set(id, owner);
+    let bits;
     if (node === face) {
       owner.singles = singles.map((button) => ({
         box: button.getBoundingClientRect(),
         bits: +button.dataset.key,
       }));
       owner.pair = pair.hidden ? null : pair.getBoundingClientRect();
-      return set(id, faceMask(owner, e));
+      bits = faceMask(owner, e);
+      if (!slide.checked && !bits) return;
     }
+    node.setPointerCapture(id);
+    pointers.set(id, owner);
+    if (node === face) return set(id, bits);
     if (node !== pad) return set(id, +node.dataset.key);
     if (pad.dataset.input !== "dpad") {
       const floating = pad.dataset.input === "floating";
       const x = floating ? e.clientX - rect.x : rect.width / 2;
       const y = floating ? e.clientY - rect.y : rect.height / 2;
-      stick = { id, x, y };
-      pad.style.setProperty("--cx", x + "px");
-      pad.style.setProperty("--cy", y + "px");
-      pad.classList.add("engaged");
+      stick = { id, x, y, floating, engaged: false };
     }
     move(e);
   }
@@ -338,7 +359,8 @@ export function controls(enabled) {
     face,
     ...buttons.filter((b) => !pad.contains(b) && !face.contains(b)),
   ]) {
-    node.onpointerdown = down;
+    if (node !== pad && node !== face)
+      node.onpointerdown = (e) => down(e, node);
     node.onpointermove = move;
     node.onpointerup =
       node.onpointercancel =
