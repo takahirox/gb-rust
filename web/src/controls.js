@@ -139,6 +139,25 @@ export function controls(enabled) {
     e.preventDefault();
     e.stopImmediatePropagation();
   }
+  function landingAt(
+    point,
+    target = document.elementFromPoint(point.clientX, point.clientY),
+  ) {
+    const area = target?.closest?.(".landing");
+    if (area && inside(area.getBoundingClientRect(), point))
+      return area.firstElementChild;
+  }
+  // Chromium uses the original target's touch-action even after capture.
+  // Suppress panning only for starts retargeted from a landing area so the
+  // picture itself remains scrollable.
+  player.querySelector("canvas").addEventListener(
+    "touchstart",
+    (e) => {
+      for (const touch of e.changedTouches)
+        if (landingAt(touch)) return e.preventDefault();
+    },
+    { passive: false },
+  );
   addEventListener(
     "pointerdown",
     (e) => {
@@ -152,14 +171,9 @@ export function controls(enabled) {
       }
       // Route before rejecting retargeted touches. A wide contact can land
       // in the neutral margin yet be dispatched to a nearby tool or vice versa.
-      const target = touch
-        ? document.elementFromPoint(e.clientX, e.clientY)
-        : e.target;
-      const landing = target?.closest?.(".landing");
-      if (landing && inside(landing.getBoundingClientRect(), e)) {
-        // No gameplay contact should authorize a compatibility click.
-        return down(e, landing.firstElementChild);
-      }
+      const group = touch ? landingAt(e) : landingAt(e, e.target);
+      // No gameplay contact should authorize a compatibility click.
+      if (group) return down(e, group);
       if (!touch) return;
       const node = action(e);
       if (!node) {

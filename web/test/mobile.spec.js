@@ -309,6 +309,64 @@ test("face capture cannot acquire tools or be acquired from outside", async ({
   await expect(p.locator("#load")).toBeDisabled();
 });
 
+// On this compact layout a 14px contact in either margin overlaps the picture.
+for (const [group, start, ...moves] of [
+  ["actions", [433, 205], [464, 228, 32], [532, 216, 16]],
+  ["directions", [138, 109], [110, 184, 1], [28, 184, 2]],
+]) {
+  test(`wide touches retargeted to the canvas stay with #${group} until release`, async ({
+    page: p,
+  }) => {
+    await resize(p, 568, 320);
+    const touch = await play(p);
+    const finger = (x, y) => ({ id: 1, x, y, radiusX: 14, radiusY: 14 });
+    await p.evaluate(() => {
+      window.gesture = [];
+      for (const type of ["pointerdown", "pointercancel", "pointerup"])
+        addEventListener(
+          type,
+          (e) => {
+            window.gesture.push([type, e.target.id || e.target.localName]);
+            window.touchId = e.pointerId;
+          },
+          true,
+        );
+    });
+    const captured = () =>
+      p
+        .locator("#" + group)
+        .evaluate((el) => el.hasPointerCapture(window.touchId));
+    await touch("touchStart", finger(...start));
+    await expectMask(p, 0);
+    expect(await captured()).toBe(true);
+    for (const [x, y, bits] of moves) {
+      await touch("touchMove", finger(x, y));
+      await expectMask(p, bits);
+      expect(await captured()).toBe(true);
+    }
+    await touch("touchEnd");
+    await expectMask(p, 0);
+    expect(await captured()).toBe(false);
+    expect(await p.evaluate(() => window.gesture)).toEqual([
+      ["pointerdown", "canvas"],
+      ["pointerup", group],
+    ]);
+
+    // Starting just inside the picture must never enter the same group.
+    const picture = await box(p, "canvas");
+    const edge =
+      group === "actions" ? picture.x + picture.width - 2 : picture.x + 2;
+    await touch("touchStart", finger(edge, start[1]));
+    expect(await captured()).toBe(false);
+    for (const [x, y] of moves) {
+      await touch("touchMove", finger(x, y));
+      await expectMask(p, 0);
+    }
+    await touch("touchEnd");
+    await expectMask(p, 0);
+  });
+}
+
 test("interrupted face contacts cannot resume by moving", async ({
   page: p,
 }) => {
