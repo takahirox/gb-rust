@@ -186,7 +186,9 @@
             </div>
           </div>
           <div id="actions" role="group" aria-label="Action buttons">
-            <button data-key="32">B</button><button data-key="16">A</button>
+            <button data-key="32">B</button>
+            <span id="pair">A+B</span>
+            <button data-key="16">A</button>
           </div>
           <button class="system" id="start" data-key="128">Start</button>
         </div>
@@ -214,9 +216,16 @@
               >Directional input
               <select id="directional">
                 <option value="dpad">D-pad</option>
-                <option value="fixed">Fixed joystick</option>
+                <option value="fixed" selected>Fixed joystick</option>
                 <option value="floating">Floating joystick</option>
               </select>
+            </label>
+            <label
+              >Slide input <input id="slide" type="checkbox" checked
+            /></label>
+            <label
+              >Adjacent button combinations
+              <input id="combinations" type="checkbox" checked />
             </label>
           </section>
           <button id="togglePads">Hide touch pads</button>
@@ -281,12 +290,14 @@
           <dd>Rewind / change speed</dd>
         </dl>
         <p>
-          Slide on the D-pad for diagonals. Choose a fixed or floating joystick
-          in Controls. Floating starts under your thumb. Use More to hide or
-          show the pads, find extra tools or retry a failed save. Scroll down to
-          change games. Directions also tilt MBC7 cartridges without sensors.
-          Use a standard gamepad’s stick or D-pad, right and lower face buttons,
-          Start and Back. SGB supports up to four pads.
+          Slide off A or B and back on to repeat. Touch A+B for both. More →
+          Controls lets you turn off either feature or switch from the fixed
+          joystick to a D-pad or floating joystick. Floating starts under your
+          thumb. Slide on the D-pad for diagonals. Use More to hide or show the
+          pads, find extra tools or retry a failed save. Scroll down to change
+          games. Directions also tilt MBC7 cartridges without sensors. Use a
+          standard gamepad’s stick or D-pad, right and lower face buttons, Start
+          and Back. SGB supports up to four pads.
         </p>
         <p>
           Hold RB for the selected speed or LB to rewind. Releasing rewind keeps

@@ -53,8 +53,7 @@ function preference(key, value) {
   }
 }
 function directions(style) {
-  input.clear();
-  const valid = ["fixed", "floating"].includes(style) ? style : "dpad";
+  const valid = ["dpad", "floating"].includes(style) ? style : "fixed";
   $("directional").value = valid;
   $("directions").dataset.input = valid;
   $("directions").ariaLabel =
@@ -62,11 +61,24 @@ function directions(style) {
       ? "Directional pad"
       : $("directional").selectedOptions[0].text;
 }
-directions(preference("directional"));
-$("directional").onchange = (e) => {
-  directions(e.target.value);
-  preference("directional", e.target.value);
-};
+function touchPreference(key, value) {
+  input.clear();
+  if (key === "directional") return directions(value);
+  $(key).checked = value !== "off";
+  if (key === "combinations") $("pair").hidden = !$(key).checked;
+}
+for (const key of ["directional", "slide", "combinations"]) {
+  touchPreference(key, preference(key));
+  $(key).onchange = ({ target }) => {
+    const value =
+      key === "directional" ? target.value : target.checked ? "on" : "off";
+    touchPreference(key, value);
+    preference(key, value);
+  };
+  addEventListener("storage", (e) => {
+    if (e.key === prefKey + key) touchPreference(key, e.newValue);
+  });
+}
 function pads(hidden) {
   $("player").classList.toggle("padsOff", hidden);
   $("togglePads").textContent = hidden ? "Show touch pads" : "Hide touch pads";

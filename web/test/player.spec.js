@@ -179,7 +179,7 @@ async function geometry(p, width, height, full) {
   if (width <= 850) {
     expect(b.directions).toBeTruthy();
     for (const key of await p
-      .locator("#directions button,#actions button,.system")
+      .locator("#directions button:visible,#actions button,.system")
       .all()) {
       const box = await key.boundingBox();
       expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
@@ -229,6 +229,8 @@ async function geometry(p, width, height, full) {
   );
 }
 test("responsive player", async ({ page: p }) => {
+  // Capture all nine viewports when empty and in four game configurations.
+  test.slow();
   await p.addInitScript(() => {
     Element.prototype.requestFullscreen = undefined;
   });
@@ -345,6 +347,7 @@ test("selection, drag and context menus are suppressed only during gameplay inte
     "#more",
     "#directions",
     "#actions",
+    "#pair",
     "#start",
   ])
     await check(selector, true);
@@ -932,6 +935,7 @@ test("sliding multi-touch, controller, disconnect, blur and hidden tab", async (
   await p.setViewportSize({ width: 390, height: 844 });
   await p.addInitScript(() => {
     navigator.getGamepads = () => window.pads || [];
+    localStorage.setItem("gb-rust:/gb-rust/:directional", "dpad");
   });
   await ready(p);
   await open(p);
@@ -1393,6 +1397,7 @@ test("keyboard and touch presses and releases reach gameplay during delayed auto
       if (ms === 5000) window.autosave = fn;
       else return interval(fn, ms, ...args);
     };
+    localStorage.setItem("gb-rust:/gb-rust/:directional", "dpad");
   });
   await ready(p);
   await open(p);
@@ -2036,9 +2041,10 @@ test.describe("coarse pointer", () => {
   test("rotate, touch in both orientations, safe edges and CSS fullscreen", async ({
     page: p,
   }) => {
-    await p.addInitScript(
-      () => (Element.prototype.requestFullscreen = undefined),
-    );
+    await p.addInitScript(() => {
+      Element.prototype.requestFullscreen = undefined;
+      localStorage.setItem("gb-rust:/gb-rust/:directional", "dpad");
+    });
     await ready(p);
     expect(await p.evaluate(() => matchMedia("(pointer:coarse)").matches)).toBe(
       true,
