@@ -376,8 +376,29 @@ input {
   grid-area: ab;
   justify-self: end;
   align-self: center;
-  gap: 10px;
+  position: relative;
+  touch-action: none;
+  --pair-width: max(24px, var(--key) / 2);
+  gap: var(--pair-width);
   padding-right: 4px;
+}
+#pair {
+  position: absolute;
+  left: var(--key);
+  align-self: center;
+  width: var(--pair-width);
+  line-height: calc(var(--key) * 0.75);
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 6px;
+  background: #d4e7df;
+  color: #205541;
+  cursor: pointer;
+}
+.immersive #pair {
+  background: #26483f;
+  color: #c3f5df;
 }
 #actions button {
   border-radius: 100%;
@@ -1030,6 +1051,6 @@ main:has(.landscape) #menu #display label:first-child {
 .mobile :is(#items, #options) select {
   min-height: 44px;
 }
-.mobile #items label:has(input[type="checkbox"]) {
+.mobile :is(#items, #options) label:has(input[type="checkbox"]) {
   min-height: 44px;
 }

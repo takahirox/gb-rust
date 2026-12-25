@@ -101,14 +101,65 @@ respect normal scale. Both fullscreen paths fit automatically.
   Down 8 or adjacent pairs. The previous sector holds through 27.5° from
   center, giving 5° tolerance. Only the artwork is bounded. Movement remains
   digital, including MBC7 tilt. The existing four standard SGB ports and
-  keyboard bindings stay independent. Invalid or inaccessible preferences
-  default to visible D-pad. A failed write keeps the live choice.
+  keyboard bindings stay independent. Issue #13 changed the default from
+  D-pad to Fixed joystick. A failed write keeps the live choice.
 
 | Active control | 320×568 | 568×320 |
 | --- | --- | --- |
 | D-pad | [Normal](player-ui/dpad-320.png) · [Full](player-ui/dpad-320-full.png) | [Normal](player-ui/dpad-568.png) · [Full](player-ui/dpad-568-full.png) |
 | Fixed joystick | [Normal](player-ui/fixed-320.png) · [Full](player-ui/fixed-320-full.png) | [Normal](player-ui/fixed-568.png) · [Full](player-ui/fixed-568-full.png) |
 | Floating joystick | [Normal](player-ui/floating-320.png) · [Full](player-ui/floating-320-full.png) | [Normal](player-ui/floating-568.png) · [Full](player-ui/floating-568-full.png) |
+
+## Face input and defaults for [Issue #13](https://github.com/takahirox/gb-rust/issues/13)
+
+The captures above show the earlier layout. The player now uses Fixed
+joystick, Slide input on and Adjacent button combinations on for missing
+or invalid choices. Each setting has its own key in the player's local
+storage scope. A saved D-pad or floating joystick still takes precedence.
+Changing a choice releases active input and updates the same Controls
+section in Settings and More. Other windows sharing local storage receive
+the change through storage events.
+
+The face group captures contacts starting inside its rectangle, including
+neutral corners. Each contact selects one of four masks by its center
+coordinates. The round B and A targets send 32 and 16, the marked rectangle
+between them sends 48 and empty space sends 0. While sliding, the previous
+target holds for up to one extra CSS pixel at its edge to absorb jitter.
+Leaving the group or entering a disabled gap always releases immediately.
+With sliding off, even a neutral start stays fixed until release or cancellation.
+Dragging across another control never transfers ownership.
+
+The player ORs independent holds, so lifting one finger leaves any shared
+bits held by another. Each animation tick samples the current input for
+the forward frames due that tick. Repeated presses require a sampled
+release and re-entry. Changes entirely between samples can be missed.
+The [mobile tests](../web/test/mobile.spec.js) record masks at the frame
+boundary and exercise all four settings combinations, overlapping contacts,
+capture loss and interruptions.
+
+Compared with `2464338` using Star Trail DMG in Chromium 160.0.8195.19
+with emulated touch and zero safe insets. In normal and native fullscreen
+play, the measured canvas, Start and Select rectangles were unchanged.
+The B/A gap grew from 10 CSS pixels to the width of the pair below.
+Single buttons kept their diameter and 12 px vertical offset, with the
+existing horizontal alignment at 200 px height.
+
+| Viewport | Canvas before and after | A+B target |
+| --- | --- | --- |
+| 390×844 | 390×351 | 30×45 |
+| 844×390 | 433.33×389.98 | 29×43.5 |
+| 320×568 | 320×288 | 25.33×38 |
+| 568×320 | 288×259.19 | 24×33 |
+| 480×240 | 216×194.39 | 24×33 |
+| 620×200 | 222.22×199.98 | 24×33 |
+
+Chrome for Testing launched the installed app in standalone mode at
+390×844 with the defaults. Choosing D-pad and switching both options off
+updated the open browser tab. Closing and launching offline at 568×320
+retained those settings and the save. Re-enabling combinations restored
+the 24×33 target. Changing Slide input in the browser while holding A+B
+in the app released both buttons and ended the drag. Physical thumb
+comfort, Android and iOS remain unverified.
 
 ## AC5–AC7 · Recovery, storage and offline use
 
