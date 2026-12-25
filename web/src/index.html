@@ -54,6 +54,7 @@
             <span>Current game</span>
             <strong id="name">None</strong>
             <small id="hardware"></small>
+            <small id="wakeStatus" role="status"></small>
           </div>
           <button id="profiles" aria-haspopup="dialog" hidden>
             Save data ▾<small id="profile"></small>
@@ -227,6 +228,17 @@
               >Adjacent button combinations
               <input id="combinations" type="checkbox" checked />
             </label>
+            <label
+              >Keep screen awake while playing
+              <input
+                type="checkbox"
+                id="wakeLock"
+                autocomplete="off"
+                aria-describedby="wakeHint"
+                checked
+              />
+            </label>
+            <p id="wakeHint"></p>
           </section>
           <button id="togglePads">Hide touch pads</button>
           <div id="video"></div>
