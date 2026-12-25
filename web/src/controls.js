@@ -148,11 +148,12 @@ export function controls(enabled) {
       return area.firstElementChild;
   }
   // Chromium uses the original target's touch-action even after capture.
-  // Suppress panning only for starts retargeted from a landing area so the
-  // picture itself remains scrollable.
-  player.querySelector("canvas").addEventListener(
+  // A wide touch can be sent to the picture or a nearby tool. Suppress
+  // panning only when the contact actually started in a landing area.
+  player.addEventListener(
     "touchstart",
     (e) => {
+      if (!e.cancelable || e.target.closest(".landing")) return;
       for (const touch of e.changedTouches)
         if (landingAt(touch)) return e.preventDefault();
     },

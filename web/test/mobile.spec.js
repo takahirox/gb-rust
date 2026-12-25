@@ -309,16 +309,18 @@ test("face capture cannot acquire tools or be acquired from outside", async ({
   await expect(p.locator("#load")).toBeDisabled();
 });
 
-// On this compact layout a 14px contact in either margin overlaps the picture.
-for (const [group, start, ...moves] of [
-  ["actions", [433, 205], [464, 228, 32], [532, 216, 16]],
-  ["directions", [138, 109], [110, 184, 1], [28, 184, 2]],
+// These 14px contacts start in a neutral margin but overlap a nearby target.
+for (const [viewport, target, group, start, ...moves] of [
+  [[568, 320], "canvas", "actions", [433, 205], [464, 228, 32], [532, 216, 16]],
+  [[568, 320], "canvas", "directions", [138, 109], [110, 184, 1], [28, 184, 2]],
+  [[844, 390], "load", "directions", [149, 142], [102.65625, 268, 8]],
 ]) {
-  test(`wide touches retargeted to the canvas stay with #${group} until release`, async ({
+  test(`wide touches retargeted to ${target} stay with #${group} until release`, async ({
     page: p,
   }) => {
-    await resize(p, 568, 320);
+    await resize(p, ...viewport);
     const touch = await play(p);
+    if (target === "load") await expect(p.locator("#load")).toBeDisabled();
     const finger = (x, y) => ({ id: 1, x, y, radiusX: 14, radiusY: 14 });
     await p.evaluate(() => {
       window.gesture = [];
@@ -348,15 +350,28 @@ for (const [group, start, ...moves] of [
     await expectMask(p, 0);
     expect(await captured()).toBe(false);
     expect(await p.evaluate(() => window.gesture)).toEqual([
-      ["pointerdown", "canvas"],
+      ["pointerdown", target],
       ["pointerup", group],
     ]);
 
-    // Starting just inside the picture must never enter the same group.
-    const picture = await box(p, "canvas");
-    const edge =
-      group === "actions" ? picture.x + picture.width - 2 : picture.x + 2;
-    await touch("touchStart", finger(edge, start[1]));
+    // A genuine start on the nearby target keeps its default behavior.
+    const nearby = await box(p, target === "load" ? "#load" : "canvas");
+    const outside =
+      target === "load"
+        ? finger(nearby.x + nearby.width / 2, nearby.y + nearby.height / 2)
+        : finger(
+            group === "actions" ? nearby.x + nearby.width - 2 : nearby.x + 2,
+            start[1],
+          );
+    await p.evaluate(() => {
+      addEventListener(
+        "touchstart",
+        (e) => (window.prevented = e.defaultPrevented),
+        { once: true },
+      );
+    });
+    await touch("touchStart", outside);
+    expect(await p.evaluate(() => window.prevented)).toBe(false);
     expect(await captured()).toBe(false);
     for (const [x, y] of moves) {
       await touch("touchMove", finger(x, y));
