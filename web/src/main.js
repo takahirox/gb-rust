@@ -49,12 +49,15 @@ function preference(key, value) {
   try {
     if (value === undefined) return localStorage.getItem(prefKey + key);
     localStorage.setItem(prefKey + key, value);
+    return true;
   } catch {
     // Private browsing or a full store must not disable live controls.
   }
 }
 const wakeOption = $("wakeLock");
-wakeOption.checked = preference("wakeLock") !== "off";
+let savedWake = preference("wakeLock");
+let wakeEnabled = savedWake !== "off";
+wakeOption.checked = wakeEnabled;
 const wake = screenWakeLock(({ held, unavailable, wanted }) => {
   let status = "";
   if (held)
@@ -71,12 +74,28 @@ let running = false;
 function setRunning(next) {
   if (running === next) return;
   running = next;
-  wake(running && wakeOption.checked);
+  wake(running && wakeEnabled);
 }
 wakeOption.onchange = () => {
-  preference("wakeLock", wakeOption.checked ? "on" : "off");
-  wake(running && wakeOption.checked);
+  wakeEnabled = wakeOption.checked;
+  const value = wakeEnabled ? "on" : "off";
+  if (preference("wakeLock", value)) savedWake = value;
+  wake(running && wakeEnabled);
 };
+function refreshWakePreference() {
+  // History can restore an old checkbox. Keep a live choice after a failed
+  // write until the stored value actually changes.
+  const value = preference("wakeLock");
+  if (value !== undefined && value !== savedWake) {
+    savedWake = value;
+    wakeEnabled = value !== "off";
+    wake(running && wakeEnabled);
+  }
+  wakeOption.checked = wakeEnabled;
+}
+addEventListener("storage", (e) => {
+  if (e.key === prefKey + "wakeLock" || e.key === null) refreshWakePreference();
+});
 function directions(style) {
   const valid = ["dpad", "floating"].includes(style) ? style : "fixed";
   $("directional").value = valid;
@@ -1069,7 +1088,7 @@ for (const type of ["pointerdown", "keydown"])
     type,
     (e) => {
       sound.unlock();
-      if (!e.repeat && running && canPlay() && wakeOption.checked) wake(true);
+      if (!e.repeat && running && canPlay() && wakeEnabled) wake(true);
     },
     true,
   );
@@ -1082,6 +1101,7 @@ function depart() {
   if (active) run(flush);
 }
 function returnToGame() {
+  refreshWakePreference();
   if (active && away !== null && active.info[2]) {
     core.elapsed(Math.max(0, now() - away), false);
     dirty = true;
@@ -1096,6 +1116,7 @@ document.onvisibilitychange = () => {
 };
 addEventListener("pageshow", (e) => {
   if (e.persisted) returnToGame();
+  else refreshWakePreference();
 });
 addEventListener("pagehide", depart);
 addEventListener("blur", release);
