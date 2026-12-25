@@ -700,7 +700,7 @@ body.immersive {
   height: auto;
 }
 .mobile #player.tight .side {
-  padding-inline: 0;
+  --inset: 0px;
 }
 .mobile #player.landscape {
   grid-template-columns: minmax(0, 1fr) var(--mobile-video) minmax(0, 1fr);
@@ -742,12 +742,13 @@ body.immersive {
   grid-column: auto;
 }
 .mobile .side {
+  --inset: 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   height: 100%;
-  padding: 2px 4px;
+  padding: 2px var(--inset);
   min-width: 0;
   gap: 4px;
 }
@@ -840,6 +841,18 @@ body.immersive {
   fill: currentColor;
   stroke: none;
 }
+/* Borrow the empty space between rows without moving any controls.
+   Limit the width to the side, including its two outer insets. */
+.mobile .landing {
+  display: flex;
+  justify-content: center;
+  flex: none;
+  width: min(calc(4 * var(--key)), calc(100% + 2 * var(--inset)));
+  --above: min(var(--clearance, 4px), calc(0.65 * var(--key)));
+  padding-block: var(--above) var(--mobile-space);
+  margin-block: calc(-1 * var(--above)) calc(-1 * var(--mobile-space));
+  touch-action: none;
+}
 .mobile #directions {
   position: relative;
   display: grid;
@@ -876,7 +889,7 @@ body.immersive {
   font-weight: 600;
   border-radius: 24px;
 }
-.mobile #player.padsOff :is(#directions, #actions, .system) {
+.mobile #player.padsOff :is(.landing, .system) {
   display: none;
 }
 .mobile.immersive #player .side :is(button, select) {

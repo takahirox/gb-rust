@@ -120,7 +120,7 @@ Changing a choice releases active input and updates the same Controls
 section in Settings and More. Other windows sharing local storage receive
 the change through storage events.
 
-The face group captures contacts starting inside its rectangle, including
+The face group accepts contacts in and around its rectangle, including
 neutral corners. Each contact selects one of four masks by its center
 coordinates. The round B and A targets send 32 and 16, the marked rectangle
 between them sends 48 and empty space sends 0. While sliding, the previous
@@ -160,6 +160,39 @@ retained those settings and the save. Re-enabling combinations restored
 the 24×33 target. Changing Slide input in the browser while holding A+B
 in the app released both buttons and ended the drag. Physical thumb
 comfort, Android and iOS remain unverified.
+
+## Neutral touch starts for [Issue #17](https://github.com/takahirox/gb-rust/issues/17)
+
+Each pad accepts a gesture in the surrounding gap between the last row of
+tools and Start or Select. The area extends up to 65% of a button diameter
+above the group. Its width is capped at four button diameters and at the
+edges of its side of the controller. The margins take no space from the
+picture or other controls. The round A and B targets and rectangular A+B
+target keep their original sizes.
+
+With Slide input on, an empty start near A or B can slide into either
+button or the enabled pair. With it off, only an initial hit can press a
+button. The D-pad releases outside its square and accepts re-entry. The
+fixed joystick waits for entry into that square, then keeps steering even
+outside it. The floating joystick measures from the first touch, including
+in the margin. Its indicator stays within the pad. Each joystick reserves
+the first contact until release or cancellation.
+
+The [mobile tests](../web/test/mobile.spec.js) check landing areas against
+the picture and other controls, including the first game load when the
+save buttons appear. They exercise wide touches, independent thumbs,
+all eight floating directions, re-entry and cancellation in Chromium.
+
+Compared with the player before Issue #17, the canvas and control rectangles
+matched exactly in windowed and native fullscreen Chromium at 844×390,
+320×568, 568×320, 390×844, 375×812, 667×375, 480×240 and 620×200, and at
+844×390 with 44 px left and 12 px right insets. After an offline reload at
+320×568 and 568×320, both thumbs could start in the margins and enter Right
+and A together. Blur canceled both starts in windowed and fallback fullscreen
+play.
+
+Physical thumb comfort and installed app behavior for this change still
+need device testing after publication.
 
 ## AC5–AC7 · Recovery, storage and offline use
 
