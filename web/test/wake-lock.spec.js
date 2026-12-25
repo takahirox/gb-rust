@@ -151,6 +151,98 @@ test("More and Settings share an accessible, default-on preference across sessio
   await check(page, 1, 0);
 });
 
+test("Back honors saved OFF even when history remembers a checked box", async ({
+  page,
+}) => {
+  await setup(page);
+  await play(page);
+  await check(page, 1, 1);
+  // Count only new requests if Back restores this document from the BFCache.
+  await page.evaluate(() => (locks.requests.length = 0));
+  await page.goto("./index.html");
+  await expect(page.locator("#play")).toHaveText("Pause");
+  await page.click("#settings");
+  await page.uncheck("#wakeLock");
+  await page.click("#close");
+  await page.goBack();
+  await expect(page.locator("#play")).toHaveText("Pause");
+  await frames(page);
+  await check(page, 0, 0);
+  await page.click("#settings");
+  await expect(page.locator("#wakeLock")).not.toBeChecked();
+  await page.check("#wakeLock");
+  await page.click("#close");
+  await check(page, 1, 1);
+});
+
+test("another tab can disable a hidden player and re-enable visible play", async ({
+  page,
+  context,
+}) => {
+  await setup(page);
+  const other = await context.newPage();
+  await setup(other);
+  await other.click("#settings");
+  await play(page);
+  await check(page, 1, 1);
+  await visibility(page, true);
+  await check(page, 1, 0);
+  await other.uncheck("#wakeLock");
+  await expect(page.locator("#wakeLock")).not.toBeChecked();
+  await visibility(page, false);
+  await frames(page);
+  await check(page, 1, 0);
+  await other.check("#wakeLock");
+  await check(page, 2, 1);
+  await other.uncheck("#wakeLock");
+  await check(page, 2, 0);
+});
+
+test("BFCache restore reads the preference even without a storage event", async ({
+  page,
+}) => {
+  await setup(page);
+  await play(page);
+  await check(page, 1, 1);
+  for (const value of ["off", "on"]) {
+    await transition(page, "pagehide");
+    // Writing from this document simulates a missed event while frozen.
+    await page.evaluate(
+      (value) => localStorage.setItem("gb-rust:/gb-rust/:wakeLock", value),
+      value,
+    );
+    await transition(page, "pageshow");
+    await frames(page);
+    if (value === "off") await check(page, 1, 0);
+    else await check(page, 2, 1);
+  }
+});
+
+test("a failed preference write preserves the live choice on return", async ({
+  page,
+}) => {
+  await setup(page);
+  await play(page);
+  await check(page, 1, 1);
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("Full", "QuotaExceededError");
+    };
+  });
+  await page.click("#settings");
+  await page.uncheck("#wakeLock");
+  await page.click("#close");
+  await transition(page, "pagehide");
+  await transition(page, "pageshow");
+  await frames(page);
+  await check(page, 1, 0);
+  await page.click("#settings");
+  await expect(page.locator("#wakeLock")).not.toBeChecked();
+  await page.check("#wakeLock");
+  await page.click("#close");
+  await check(page, 2, 1);
+});
+
 test("muted play, speed changes, fullscreen and rotation retain one lock, real paused rewind can acquire it", async ({
   page,
 }) => {
