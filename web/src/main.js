@@ -1,6 +1,7 @@
 import { machine, Sound, History } from "./machine.js";
 import { layout } from "./layout.js";
 import { controls } from "./controls.js";
+import { screenWakeLock } from "./wake-lock.js";
 import { Store, identify } from "./storage.js";
 
 const $ = (id) => document.getElementById(id);
@@ -52,6 +53,30 @@ function preference(key, value) {
     // Private browsing or a full store must not disable live controls.
   }
 }
+const wakeOption = $("wakeLock");
+wakeOption.checked = preference("wakeLock") !== "off";
+const wake = screenWakeLock(({ held, unavailable, wanted }) => {
+  let status = "";
+  if (held)
+    status = wanted
+      ? "Screen wake lock active"
+      : "Screen wake lock release failed";
+  else if (unavailable && wanted) status = "Screen wake lock unavailable";
+  $("wakeStatus").textContent = status;
+  $("wakeHint").textContent = unavailable
+    ? "Screen wake lock unavailable. Your screen may turn off."
+    : "Your browser or device can still turn the screen off.";
+});
+let running = false;
+function setRunning(next) {
+  if (running === next) return;
+  running = next;
+  wake(running && wakeOption.checked);
+}
+wakeOption.onchange = () => {
+  preference("wakeLock", wakeOption.checked ? "on" : "off");
+  wake(running && wakeOption.checked);
+};
 function directions(style) {
   input.clear();
   const valid = ["fixed", "floating"].includes(style) ? style : "dpad";
@@ -239,6 +264,7 @@ async function openGame(fn, name, hash) {
   }
 }
 function release() {
+  if (!canPlay() || !playing) setRunning(false);
   input.clear();
   sound.stop();
   last = 0;
@@ -547,6 +573,7 @@ async function start({
   say(message);
 }
 function dialog(title, view = "saves") {
+  setRunning(false);
   release();
   picker.dataset.view = view;
   $("heading").textContent = title;
@@ -573,7 +600,10 @@ picker.onclick = (e) => {
   )
     picker.close();
 };
-guide.onbeforetoggle = release;
+guide.onbeforetoggle = () => {
+  setRunning(false);
+  release();
+};
 // Keep native pointer dismissal and let Tab continue to the next visible control.
 document.addEventListener("focusin", (e) => {
   if (
@@ -1022,10 +1052,19 @@ addEventListener("keydown", (e) => {
     else immersive(false);
   }
 });
-for (const e of ["pointerdown", "keydown"])
-  addEventListener(e, () => sound.unlock(), true);
+for (const type of ["pointerdown", "keydown"])
+  addEventListener(
+    type,
+    (e) => {
+      sound.unlock();
+      if (!e.repeat && running && canPlay() && wakeOption.checked) wake(true);
+    },
+    true,
+  );
 function depart() {
   away ??= now();
+  // Also retry cleanup if an earlier release failed while paused.
+  if (!running) wake(false);
   release();
   sound.ctx?.suspend().catch(() => {});
   if (active) run(flush);
@@ -1060,9 +1099,17 @@ setInterval(() => {
 }, 5000);
 function loop(t) {
   requestAnimationFrame(loop);
+  try {
+    setRunning(step(t));
+  } catch (error) {
+    setRunning(false);
+    throw error;
+  }
+}
+function step(t) {
   if (!canPlay()) {
     last = 0;
-    return;
+    return false;
   }
   const elapsed = last ? Math.min(80, t - last) : 0;
   last = t;
@@ -1073,10 +1120,13 @@ function loop(t) {
     debt = back ? 1 : 0;
     sound.stop();
   }
-  if (!back && !playing) return;
+  if (!back && !playing) return false;
   const fps = (active.info[0] === 3 ? 4295454 : 4194304) / 70224;
   debt = Math.min(36, debt + (elapsed * fps * Math.abs(rate)) / 1000);
-  if (debt < 1) return;
+  // Between frames keep the last successful result. A held rewind button
+  // alone doesn't mean the machine is moving through history.
+  if (debt < 1) return running;
+  let advanced = false;
   while (debt >= 1) {
     if (back) {
       const frames = history.pop(core, sound);
@@ -1089,9 +1139,11 @@ function loop(t) {
       sound.play(history.record(core, pads), rate);
       debt--;
     }
+    advanced = true;
     dirty = true;
   }
   paint();
+  return advanced;
 }
 async function init() {
   core ??= await machine();

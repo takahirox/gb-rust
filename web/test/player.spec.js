@@ -912,7 +912,7 @@ test("offline reload, import, save and resume stay within scope", async ({
       const keys = await caches.keys();
       return (await (await caches.open(keys[0])).keys()).length;
     }),
-  ).toBe(13);
+  ).toBe(14);
   await context.setOffline(true);
   await p.reload();
   await open(p);

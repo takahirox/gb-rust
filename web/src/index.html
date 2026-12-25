@@ -54,6 +54,7 @@
             <span>Current game</span>
             <strong id="name">None</strong>
             <small id="hardware"></small>
+            <small id="wakeStatus" role="status"></small>
           </div>
           <button id="profiles" aria-haspopup="dialog" hidden>
             Save data ▾<small id="profile"></small>
@@ -218,6 +219,16 @@
                 <option value="floating">Floating joystick</option>
               </select>
             </label>
+            <label>
+              <input
+                type="checkbox"
+                id="wakeLock"
+                aria-describedby="wakeHint"
+                checked
+              />
+              Keep screen awake while playing
+            </label>
+            <p id="wakeHint"></p>
           </section>
           <button id="togglePads">Hide touch pads</button>
           <div id="video"></div>

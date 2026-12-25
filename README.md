@@ -78,6 +78,14 @@ use it and release for normal speed. Hold the left arrows to rewind, even
 while paused. Rewind takes priority over speed. Releasing it keeps the
 displayed progress, including cartridge memory.
 
+**Keep screen awake while playing** is on by default in **More** and
+**Settings**. The player remembers your choice locally. It requests a
+[screen wake lock](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API)
+while a visible game advances or rewinds, even when muted. Pausing, opening
+a menu that suspends play, or leaving the app releases the lock. Check
+**Current game** for the lock status. Your browser or device can refuse
+or revoke the lock, and you can still lock the screen manually.
+
 The speaker toggles mute. Adjusting volume restores sound. Scale uses the
 native picture at 1×, 2× or 3× when space permits. **Fit** uses the available
 space. Mobile landscape and fullscreen fit automatically and retain your
@@ -156,6 +164,21 @@ npm --prefix web test
 npm --prefix web run audit
 git diff --check
 ```
+
+### Checking screen timeout on a phone
+
+The [browser tests](web/test/wake-lock.spec.js) simulate wake locks. Physical
+Android and iOS devices were unavailable for Issue #15, so actual display
+timeout behavior remains unverified.
+
+On a supported phone, use HTTPS and a short display timeout. Test both a
+browser tab and the installed app. For iOS and iPadOS Home Screen apps, use
+18.4 or later for the [WebKit fix](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/).
+In portrait, landscape and fullscreen, leave a muted game playing without
+input past the timeout. Check that the screen stays on. Repeat after Pause,
+backgrounding and switching the option off, checking that the screen can
+sleep normally. Relaunch to verify the saved choice, then restore the
+original device timeout.
 
 ## Contributing
 

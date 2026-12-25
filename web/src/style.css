@@ -970,7 +970,7 @@ body.immersive {
 #rateOption #speed {
   border-radius: 8px;
 }
-#controls label {
+#controls label:has(select) {
   justify-content: space-between;
   flex-wrap: wrap;
 }
@@ -1030,6 +1030,6 @@ main:has(.landscape) #menu #display label:first-child {
 .mobile :is(#items, #options) select {
   min-height: 44px;
 }
-.mobile #items label:has(input[type="checkbox"]) {
+.mobile :is(#items, #options) label:has(input[type="checkbox"]) {
   min-height: 44px;
 }
