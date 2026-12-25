@@ -59,10 +59,14 @@ keeps its toolbar and the Save data button beside Current game.
 
 Choose **Settings → Controls → Directional input**, or open **More**.
 
-- **Fixed joystick** (default) measures your thumb from the ring's center.
-- **D-pad** lets you slide across the pad for diagonals.
-- **Floating joystick** starts at the first contact inside the outline.
-  Lift and touch again to choose a new center.
+You can start on the directional pad or in the empty space just around it.
+
+- **Fixed joystick** (default) waits until you enter the pad, then measures
+  your thumb from the ring's center.
+- **D-pad** lets you slide across the pad for diagonals. Slide to the center
+  or off the pad to release, then back onto a direction to press again.
+- **Floating joystick** uses your first contact as its center, even just
+  outside the outline. Lift and touch again to choose a new center.
 
 Both sticks send eight digital directions. Move 12 CSS pixels to engage and
 return inside 8 to release. A 5° margin at each sector edge reduces jitter.
@@ -74,7 +78,7 @@ connection never hides the pads.
 Two independent options in **Controls** start on. The player remembers
 both along with your directional choice.
 
-- **Slide input** lets you start anywhere in the B/A cluster. Slide onto
+- **Slide input** lets you start in or just around the B/A cluster. Slide onto
   a button to press, stay there to hold, or slide into empty space to
   release. Slide back to repeat at your own pace. Turn this off to keep
   the initial press until you lift your finger.

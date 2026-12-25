@@ -99,6 +99,15 @@ export function layout($, release) {
         if (line.children[j] !== $(id))
           line.insertBefore($(id), line.children[j] || null);
     }
+    // The rack distributes leftover height evenly around its rows. Include
+    // the 4px flex gap, stopping at the last occupied row even on short phones.
+    const last = rack.children[rows.length - 1];
+    const bounds = rack.getBoundingClientRect();
+    const bottom = last ? last.getBoundingClientRect().bottom : bounds.top;
+    rack.nextElementSibling.style.setProperty(
+      "--clearance",
+      Math.max(0, bounds.bottom + 4 - bottom) + "px",
+    );
   }
   let previous = "";
   function fallbackFocus() {
@@ -129,6 +138,8 @@ export function layout($, release) {
       ratio,
       $("scale").value,
       hidden,
+      // Loading the first game fills the save rows and changes their clearance.
+      $("save").hidden,
       menu.open,
     ].join();
     if (previous === key) return;
